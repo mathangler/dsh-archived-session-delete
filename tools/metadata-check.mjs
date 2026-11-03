@@ -107,25 +107,40 @@ const settle = (ms) => new Promise((r) => setTimeout(r, ms));
 
 console.log('plugin display metadata\n');
 
-// Open Settings: 0.2 moved it inside the account menu; older builds expose a
-// direct control. Try direct first, then the menu.
-const opened = await evaluate(`(async () => {
-  const byAria = (re) => [...document.querySelectorAll('button')]
-    .find((b) => re.test(b.getAttribute('aria-label') || ''));
-  const direct = byAria(/^设置$|^Settings$/i);
-  if (direct) { direct.click(); return 'direct'; }
-  const trigger = byAria(/账号菜单|account menu/i);
-  if (!trigger) return 'no-settings-trigger';
-  trigger.click();
-  await new Promise((r) => setTimeout(r, 1200));
-  const item = [...document.querySelectorAll('button, [role="menuitem"], a')]
-    .find((el) => /^设置|^Settings/i.test((el.textContent || '').trim()));
-  if (!item) return 'no-settings-entry-in-menu';
-  item.click();
-  return 'menu';
-})()`);
+// Open Settings. The documented shortcut Ctrl+Alt+, is tried first as a trusted
+// CDP key event: 0.2.2 no longer opens the account menu from a synthetic click,
+// so the menu fallback below only serves older builds and the direct control.
+const settingsVisible = async () =>
+  evaluate(
+    `(document.body.innerText || '').indexOf('通用设置') !== -1
+     || (document.body.innerText || '').indexOf('General') !== -1`,
+  );
+
+const shortcut = { key: ',', code: 'Comma', windowsVirtualKeyCode: 188, nativeVirtualKeyCode: 188, modifiers: 3 };
+await send('Input.dispatchKeyEvent', { type: 'keyDown', ...shortcut }, session);
+await send('Input.dispatchKeyEvent', { type: 'keyUp', ...shortcut }, session);
+await settle(2500);
+
+let opened = 'shortcut';
+if (!(await settingsVisible())) {
+  opened = await evaluate(`(async () => {
+    const byAria = (re) => [...document.querySelectorAll('button')]
+      .find((b) => re.test(b.getAttribute('aria-label') || ''));
+    const direct = byAria(/^设置$|^Settings$/i);
+    if (direct) { direct.click(); return 'direct'; }
+    const trigger = byAria(/账号菜单|account menu/i);
+    if (!trigger) return 'no-settings-trigger';
+    trigger.click();
+    await new Promise((r) => setTimeout(r, 1200));
+    const item = [...document.querySelectorAll('button, [role="menuitem"], a')]
+      .find((el) => /^设置|^Settings/i.test((el.textContent || '').trim()));
+    if (!item) return 'no-settings-entry-in-menu';
+    item.click();
+    return 'menu';
+  })()`);
+  await settle(2000);
+}
 console.log('  settings opened: ' + opened);
-await settle(2000);
 
 // Go to the Plugins page. Its nav row is an icon button, so the label lives in
 // aria-label rather than text content.

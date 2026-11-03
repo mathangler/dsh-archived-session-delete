@@ -209,28 +209,43 @@ await evaluate(session, HELPERS);
 
 console.log('orphan-path regression check\n');
 
-// Open Settings, then the archived-sessions page. DSH 0.2 moved the Settings
-// entry inside the account menu, so try a direct control first and fall back to
-// the menu — the same two-layout approach nav-check.mjs uses.
-await evaluate(
-  session,
-  `(async () => {
-     const byAria = (re) => [...document.querySelectorAll('button')]
-       .find((b) => re.test(b.getAttribute('aria-label') || ''));
-     const direct = byAria(/^设置$|^Settings$/i);
-     if (direct) { direct.click(); return 'direct'; }
-     const trigger = byAria(/账号菜单|account menu/i);
-     if (!trigger) return 'no-settings-trigger';
-     trigger.click();
-     await new Promise((r) => setTimeout(r, 1200));
-     const item = [...document.querySelectorAll('button, [role="menuitem"], a')]
-       .find((el) => /^设置|^Settings/i.test((el.textContent || '').trim()));
-     if (!item) return 'no-settings-entry-in-menu';
-     item.click();
-     return 'menu';
-   })()`,
-);
+// Open Settings, then the archived-sessions page. The documented shortcut
+// Ctrl+Alt+, is tried first as a trusted CDP key event (0.2.2 no longer opens
+// the account menu from a synthetic click), then a direct control, then the
+// menu — the same ladder nav-check.mjs uses.
+const settingsVisible = async () =>
+  evaluate(
+    session,
+    `(document.body.innerText || '').indexOf('通用设置') !== -1
+     || (document.body.innerText || '').indexOf('General') !== -1`,
+  );
+
+const shortcut = { key: ',', code: 'Comma', windowsVirtualKeyCode: 188, nativeVirtualKeyCode: 188, modifiers: 3 };
+await send('Input.dispatchKeyEvent', { type: 'keyDown', ...shortcut }, session);
+await send('Input.dispatchKeyEvent', { type: 'keyUp', ...shortcut }, session);
 await settle(2500);
+
+if (!(await settingsVisible())) {
+  await evaluate(
+    session,
+    `(async () => {
+       const byAria = (re) => [...document.querySelectorAll('button')]
+         .find((b) => re.test(b.getAttribute('aria-label') || ''));
+       const direct = byAria(/^设置$|^Settings$/i);
+       if (direct) { direct.click(); return 'direct'; }
+       const trigger = byAria(/账号菜单|account menu/i);
+       if (!trigger) return 'no-settings-trigger';
+       trigger.click();
+       await new Promise((r) => setTimeout(r, 1200));
+       const item = [...document.querySelectorAll('button, [role="menuitem"], a')]
+         .find((el) => /^设置|^Settings/i.test((el.textContent || '').trim()));
+       if (!item) return 'no-settings-entry-in-menu';
+       item.click();
+       return 'menu';
+     })()`,
+  );
+  await settle(2500);
+}
 await evaluate(
   session,
   `(() => {

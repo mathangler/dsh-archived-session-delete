@@ -124,6 +124,42 @@ row would mean a duplicate arrived from somewhere else.
 node tools/nav-check.mjs "http://127.0.0.1:3200/?token=<TOKEN>" "<chrome.exe>"
 ```
 
+## `nav-dup-check.mjs` — real browser, nav-label duplication
+
+Guards the DSH `0.2.2` regression where one nav row read **`已归档会话已归档会话`**.
+
+`0.2.2` gave the nav cell a `settings.section.icon` sub-slot rendered *before*
+the label, so the cell's first `<span>` became the icon seat. The plugin used to
+strip its zero-width identity marker with `cell.querySelector('span')`, which
+then wrote the label into the icon seat as well, and the row showed the name
+twice. The fix targets only the span that actually carries the marker.
+
+```bash
+node tools/nav-dup-check.mjs "http://127.0.0.1:3200/?token=<TOKEN>" "<chrome.exe>"
+```
+
+Asserts: exactly one archived-sessions nav cell; the label occurs exactly once
+in its text; the icon seat still holds an `<svg>`; the cell carries
+`data-asdel-nav="1"`; no zero-width marker is left in the rendered label.
+
+Verified to be discriminating — on the pre-fix `lib/client.js` it reports
+`text="已归档会话已归档会话" occurrences=2 iconSvg=false` and fails two checks.
+
+## Opening Settings in the browser checks
+
+Every browser check must first open Settings, and that entry point has moved
+twice: `0.2` hid it inside the account menu, and `0.2.2` no longer opens that
+menu from a synthetic in-page click. The checks therefore try, in order:
+
+1. the documented shortcut **Ctrl+Alt+,**, dispatched as a *trusted* CDP
+   `Input.dispatchKeyEvent` (the only method that works on `0.2.2`);
+2. a control whose `aria-label` reads `设置` / `Settings`;
+3. the account menu, for older builds.
+
+If a future build moves the entry again, extend the ladder in all four checks:
+`boot-check`, `nav-check`, `nav-dup-check`, `metadata-check`,
+`orphan-path-check`.
+
 ## `metadata-check.mjs` — real browser, display metadata
 
 Plugin Manager and Settings read a bundle's title and description from its

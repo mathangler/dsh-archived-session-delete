@@ -83,34 +83,54 @@ await send('Page.enable', {}, session);
 await send('Page.navigate', { url }, session);
 await new Promise((r) => setTimeout(r, 12000));
 
-// Open Settings. DSH 0.2 moved the entry INSIDE the account menu (its label
-// carries the shortcut, e.g. "设置Ctrl+Alt+,"), so no top-level button exists
-// any more; older builds expose one directly. Try the direct control first and
-// fall back to the account menu, so one check spans both layouts.
-const opened = await send(
-  'Runtime.evaluate',
-  {
-    awaitPromise: true,
-    returnByValue: true,
-    expression: `(async () => {
-      const byAria = (re) => [...document.querySelectorAll('button')]
-        .find((b) => re.test(b.getAttribute('aria-label') || ''));
-      const direct = byAria(/^设置$|^Settings$/i);
-      if (direct) { direct.click(); return 'direct'; }
-      const trigger = byAria(/账号菜单|account menu/i);
-      if (!trigger) return 'no-settings-trigger';
-      trigger.click();
-      await new Promise((r) => setTimeout(r, 1200));
-      const item = [...document.querySelectorAll('button, [role="menuitem"], a')]
-        .find((el) => /^设置|^Settings/i.test((el.textContent || '').trim()));
-      if (!item) return 'no-settings-entry-in-menu';
-      item.click();
-      return 'menu';
-    })()`,
-  },
-  session,
-);
+// Open Settings. The layout moved twice: 0.2 hid the entry inside the account
+// menu, and 0.2.2 stopped opening that menu from a synthetic click. The
+// documented shortcut Ctrl+Alt+, is therefore tried FIRST as a trusted CDP key
+// event, then a direct control, then the account menu — so one check spans
+// every layout seen so far.
+const settingsVisible = async () =>
+  (await send(
+    'Runtime.evaluate',
+    {
+      returnByValue: true,
+      expression: `(document.body.innerText || '').indexOf('通用设置') !== -1
+        || (document.body.innerText || '').indexOf('General') !== -1`,
+    },
+    session,
+  )).result.value;
+
+const shortcut = { key: ',', code: 'Comma', windowsVirtualKeyCode: 188, nativeVirtualKeyCode: 188, modifiers: 3 };
+await send('Input.dispatchKeyEvent', { type: 'keyDown', ...shortcut }, session);
+await send('Input.dispatchKeyEvent', { type: 'keyUp', ...shortcut }, session);
 await new Promise((r) => setTimeout(r, 2500));
+
+let opened = 'shortcut';
+if (!(await settingsVisible())) {
+  opened = await send(
+    'Runtime.evaluate',
+    {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const byAria = (re) => [...document.querySelectorAll('button')]
+          .find((b) => re.test(b.getAttribute('aria-label') || ''));
+        const direct = byAria(/^设置$|^Settings$/i);
+        if (direct) { direct.click(); return 'direct'; }
+        const trigger = byAria(/账号菜单|account menu/i);
+        if (!trigger) return 'no-settings-trigger';
+        trigger.click();
+        await new Promise((r) => setTimeout(r, 1200));
+        const item = [...document.querySelectorAll('button, [role="menuitem"], a')]
+          .find((el) => /^设置|^Settings/i.test((el.textContent || '').trim()));
+        if (!item) return 'no-settings-entry-in-menu';
+        item.click();
+        return 'menu';
+      })()`,
+    },
+    session,
+  );
+  await new Promise((r) => setTimeout(r, 2500));
+}
 
 const result = await send(
   'Runtime.evaluate',

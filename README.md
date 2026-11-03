@@ -14,13 +14,13 @@ session log.
 
 ## Requirements
 
-- DSH `0.1.7-alpha.1`
+- DSH `0.2.2-alpha.3` (also verified on `0.2.1-rc.2` and `0.1.7-alpha.1`)
 - Node.js `>=20`
 - The `web` profile (this plugin ships a browser half)
 - **Windows, macOS or Linux** — no PowerShell/`pwsh` and no POSIX shell is
   required (see [Platform support](#platform-support))
 
-Verified on DSH `0.1.7-alpha.1`, pnpm `12.4.1`.
+Verified on DSH `0.2.2-alpha.3`, pnpm `12.4.1`.
 
 ## Install
 

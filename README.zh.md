@@ -12,13 +12,13 @@ DSH 本身没有删除会话的能力——归档只是把会话隐藏起来，G
 
 ## 环境要求
 
-- DSH `0.1.7-alpha.1`
+- DSH `0.2.2-alpha.3`（另已验证 `0.2.1-rc.2` 与 `0.1.7-alpha.1`）
 - Node.js `>=20`
 - `web` profile（本插件包含浏览器端）
 - **Windows、macOS 或 Linux** —— 不需要 PowerShell/`pwsh`，也不需要 POSIX shell
   （见[平台支持](#平台支持)）
 
-已验证：DSH `0.1.7-alpha.1`、pnpm `12.4.1`。
+已验证：DSH `0.2.2-alpha.3`、pnpm `12.4.1`。
 
 ## 安装
 
