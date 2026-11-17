@@ -140,7 +140,12 @@ function plantedBytes(id, filler, extra) {
 function plant(id, bytes, extra) {
   const dir = join(home, 'sessions', PROJECT, id);
   mkdirSync(join(dir, 'sub'), { recursive: true });
-  writeFileSync(join(dir, 'session.v4.jsonl'), headerLine(id, extra) + 'x'.repeat(bytes));
+  if (extra === 'corrupt') {
+    // The directory exists, so the session exists, but its log cannot be read.
+    writeFileSync(join(dir, 'session.v4.jsonl'), 'this is not json\n');
+  } else {
+    writeFileSync(join(dir, 'session.v4.jsonl'), headerLine(id, extra) + 'x'.repeat(bytes));
+  }
   writeFileSync(join(dir, 'sub', 'blob.bin'), 'y'.repeat(16));
   writeFileSync(join(home, 'storages', 'session_projcache', 'sessions', id + '.json'), '{}');
   return dir;
@@ -255,6 +260,42 @@ try {
     JSON.stringify(archivedDelete.steps),
   );
   check('reports the session as still live', archivedDelete.live === true, JSON.stringify(archivedDelete));
+
+  // --- the exact orphan rule -------------------------------------------------
+  // A child is an orphan ONLY when its parent session is gone. A parent that
+  // still exists — even one whose log cannot be parsed — keeps its children out
+  // of the destructive list.
+  console.log('\norphan rule (parent present vs parent gone)');
+  const RULE_PARENT = 'session-aaaa1111-1111-4111-8111-111111111111';
+  const RULE_CHILD = 'aaaa1111-1111-4111-8111-1111111111c1';
+  const GONE_PARENT = 'session-bbbb2222-2222-4222-8222-222222222222';
+  const GONE_CHILD = 'bbbb2222-2222-4222-8222-2222222222c1';
+  const BROKEN_PARENT = 'session-cccc3333-3333-4333-8333-333333333333';
+  const BROKEN_CHILD = 'cccc3333-3333-4333-8333-3333333333c1';
+
+  plant(RULE_PARENT, 10);
+  plant(RULE_CHILD, 10, { origin: 'subagent', parentSession: RULE_PARENT, delegationDepth: 1 });
+  // A parent that was deleted: its directory is gone, the child remains.
+  const goneParentDir = plant(GONE_PARENT, 10);
+  plant(GONE_CHILD, 10, { origin: 'subagent', parentSession: GONE_PARENT, delegationDepth: 1 });
+  rmSync(goneParentDir, { recursive: true, force: true });
+  // A parent whose log is unreadable: the session still EXISTS, so its child
+  // must stay out of the list. Judging existence by parsed headers instead of
+  // by directories put this child on the list.
+  plant(BROKEN_PARENT, 10, 'corrupt');
+  plant(BROKEN_CHILD, 10, { origin: 'subagent', parentSession: BROKEN_PARENT, delegationDepth: 1 });
+
+  const ruled = await handlers.orphans();
+  const ruledIds = ruled.orphans.map((o) => o.id);
+  check('a child whose parent still exists is NOT an orphan', ruledIds.indexOf(RULE_CHILD) === -1, JSON.stringify(ruledIds));
+  check('a child whose parent was deleted IS an orphan', ruledIds.indexOf(GONE_CHILD) !== -1, JSON.stringify(ruledIds));
+  check(
+    'a child of an unreadable-but-present parent is NOT an orphan',
+    ruledIds.indexOf(BROKEN_CHILD) === -1,
+    JSON.stringify(ruledIds),
+  );
+  const goneRow = ruled.orphans.find((o) => o.id === GONE_CHILD);
+  check('a parentless child is labelled as such', goneRow !== undefined && goneRow.detachedSubagent === true, JSON.stringify(goneRow));
 
   // --- delete cascades into the subagent subtree ---------------------------
   // One delete used to remove only the session the user pointed at, leaving its

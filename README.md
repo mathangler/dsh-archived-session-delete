@@ -96,10 +96,11 @@ The confirmation says how many children will go with it whenever that count is
 above zero, and the success notice repeats the number.
 
 **Subagent sessions are never offered separately.** A session is a *root* when
-it is not a subagent, or when the parent named on its header is gone. Only roots
-are listed; children travel with their parent's delete. A subagent whose parent
-no longer exists becomes a root itself and is labelled *subagent child (parent
-session is gone)* so a broken family is visible rather than silent.
+it is not a subagent, or when its parent session no longer exists — and
+"exists" is answered by the parent's directory, not by whether its log could be
+read. So a child of a live session is never listed, while a child whose parent
+was deleted becomes a root itself and is labelled *subagent child (parent session
+is gone)*. Only roots are listed; children travel with their parent's delete.
 
 **Orphan sessions** are on-disk session directories that no workspace owns, no
 archive entry hides, **and that stand on their own**. Before `0.3.0` the first
