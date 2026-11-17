@@ -104,11 +104,40 @@ function fakeStorageDomain(records) {
   };
 }
 
-/** A live-session store double: only `get`, which is all the probe reads. */
-function fakeSessionStore(liveIds) {
-  const present = {};
-  for (const id of liveIds) present[id] = { id };
-  return { get: (id) => present[id] };
+/**
+ * A live-session store double.
+ *
+ * `opaque: true` models a runtime whose store exposes only `get` — the shape the
+ * plugin must degrade to when the internal entry map cannot be reached.
+ * Otherwise it also models the real store's `Map` of entries, each carrying the
+ * detach closure `enter()` hands to a session's owner, so the forget path can be
+ * exercised. `detachless: true` keeps the map but drops that closure, modelling a
+ * runtime whose entry shape changed.
+ */
+function fakeSessionStore(liveIds, options) {
+  const settings = options ?? {};
+  const entries = new Map();
+  const detached = [];
+  for (const id of liveIds) {
+    const entry = { id: id };
+    if (settings.detachless !== true) {
+      entry.detach = function () {
+        if (!entries.has(id)) return;
+        entries.delete(id);
+        detached.push(id);
+      };
+    }
+    entries.set(id, entry);
+  }
+  const double = {
+    detached: detached,
+    get: function (id) {
+      if (settings.opaque === true) return { id: id };
+      return entries.has(id) ? entries.get(id) : undefined;
+    },
+  };
+  if (settings.opaque !== true) double.store = entries;
+  return double;
 }
 
 const home = mkdtempSync(join(tmpdir(), 'asdel-check-'));
@@ -259,7 +288,14 @@ try {
     archivedDelete.steps.some((s) => String(s).indexOf('storageDomain') !== -1),
     JSON.stringify(archivedDelete.steps),
   );
-  check('reports the session as still live', archivedDelete.live === true, JSON.stringify(archivedDelete));
+  // --- live store: a deleted session must stop being listed on refresh ------
+  // A restart used to be the only thing that cleared it: the store started empty
+  // and `listSessions()` merges the store into the persisted listing. The delete
+  // now asks the store to forget the entry, which is the same teardown.
+  console.log('\nlive store forget');
+  check('asks the live store to forget the deleted session', liveStore.detached.indexOf(ARCHIVED) !== -1, JSON.stringify(liveStore.detached));
+  check('reports the store forget step', archivedDelete.steps.some((s) => String(s).indexOf('live session store') !== -1), JSON.stringify(archivedDelete.steps));
+  check('reports the session as no longer live after the forget', archivedDelete.live === false, JSON.stringify(archivedDelete));
 
   // --- the exact orphan rule -------------------------------------------------
   // A child is an orphan ONLY when its parent session is gone. A parent that
@@ -362,6 +398,49 @@ try {
   check('reports not-live when no live store exists', bareDelete.live === false, JSON.stringify(bareDelete));
   check('reports no eviction step', !bareSteps.some((s) => String(s).indexOf('storageDomain') !== -1));
 
+  // --- live store forget: the guards ---------------------------------------
+  // The entry map and its detach closure are internals, so every refusal must be
+  // reported as data and must leave the previous behaviour intact.
+  console.log('\nlive store forget (guards)');
+  const RUNNING = 'session-dddd4444-4444-4444-8444-444444444444';
+  plant(RUNNING, 10);
+  const runningStore = fakeSessionStore([RUNNING]);
+  const runningHandlers = createHandlers(
+    {
+      get: (name) => {
+        if (name === 'sessions') return runningStore;
+        if (name === 'agents') {
+          return { get: (id) => (id === RUNNING ? { id: id, status: 'running' } : undefined) };
+        }
+        return undefined;
+      },
+    },
+    { dshHome: home, emitRemoved: () => {} },
+  );
+  const runningDelete = await runningHandlers.delete({ sessionId: RUNNING });
+  check('never forgets a RUNNING session', runningStore.detached.length === 0, JSON.stringify(runningStore.detached));
+  check('says the forget was skipped because it runs', runningDelete.steps.some((s) => String(s).indexOf('skipped-running') !== -1), JSON.stringify(runningDelete.steps));
+  check('still reports it as live', runningDelete.live === true, JSON.stringify(runningDelete));
+
+  const ODD = 'session-eeee5555-5555-4555-8555-555555555555';
+  plant(ODD, 10);
+  const oddStore = fakeSessionStore([ODD], { detachless: true });
+  const oddHandlers = createHandlers({ get: (name) => (name === 'sessions' ? oddStore : undefined) }, { dshHome: home, emitRemoved: () => {} });
+  const oddDelete = await oddHandlers.delete({ sessionId: ODD });
+  check('survives an entry without a detach closure', oddDelete.ok === true, JSON.stringify(oddDelete));
+  check('reports the entry shape as unavailable', oddDelete.steps.some((s) => String(s).indexOf('unavailable') !== -1), JSON.stringify(oddDelete.steps));
+  check('leaves such a session reported as live', oddDelete.live === true, JSON.stringify(oddDelete));
+
+  const SEALED = 'session-ffff6666-6666-4666-8666-666666666666';
+  plant(SEALED, 10);
+  // A store that exposes only `get`: no entry map to reach into.
+  const sealedStore = fakeSessionStore([SEALED], { opaque: true });
+  const sealedHandlers = createHandlers({ get: (name) => (name === 'sessions' ? sealedStore : undefined) }, { dshHome: home, emitRemoved: () => {} });
+  const sealedDelete = await sealedHandlers.delete({ sessionId: SEALED });
+  check('degrades when the entry map is unreachable', sealedDelete.ok === true, JSON.stringify(sealedDelete));
+  check('reports that case as not-live, not as an error', sealedDelete.steps.every((s) => String(s).indexOf('failed') === -1), JSON.stringify(sealedDelete.steps));
+  check('keeps the old behaviour there: reported live until restart', sealedDelete.live === true, JSON.stringify(sealedDelete));
+
   // --- delete: an orphan, including its `.json.tmp` sibling ---------------
   console.log('\ndelete (orphan session)');
   const orphanDelete = await handlers.delete({ sessionId: ORPHAN });
@@ -371,6 +450,23 @@ try {
   // The fork names ORPHAN as its parent but carries no `origin`, so it is an
   // ordinary session: deleting what it was forked from must not delete it.
   check('leaves an ordinary fork of the deleted session intact', orphanDelete.subagents === 0 && existsSync(forkDir), JSON.stringify(orphanDelete));
+
+  // --- a deleted session must never resurface as an orphan -----------------
+  // The scan enumerates DIRECTORIES and every successful delete removes them, so
+  // neither a plain delete nor a cascade can feed the orphan list. (A delete
+  // whose file removal FAILED keeps its directory and is listed on purpose: that
+  // is the retry path, and such a session is still live because the store forget
+  // is skipped whenever the removal failed.)
+  console.log('\ndeleted sessions do not resurface as orphans');
+  const afterDeletes = await handlers.orphans();
+  const leftoverIds = afterDeletes.orphans.map((o) => o.id);
+  check('a deleted session is not reported as an orphan', leftoverIds.indexOf(ORPHAN) === -1, JSON.stringify(leftoverIds));
+  check(
+    'a cascaded family is not reported as orphans either',
+    leftoverIds.indexOf(PARENT) === -1 && leftoverIds.indexOf(CHILD_A) === -1 && leftoverIds.indexOf(CHILD_B) === -1,
+    JSON.stringify(leftoverIds),
+  );
+  check('the surviving fork is still listed there', leftoverIds.indexOf(FORK) !== -1, JSON.stringify(leftoverIds));
 
   // --- delete: an unknown id is a no-op, not an error ---------------------
   console.log('\ndelete (unknown id)');

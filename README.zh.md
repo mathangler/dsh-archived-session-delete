@@ -81,6 +81,7 @@ dsh plugin --profile web remove dsh-archived-session-delete
 | 会话数据目录 | `<dshHome>/sessions/<project-dir>/<id>/` |
 | 缓存记录 | `<dshHome>/storages/session_projcache/sessions/<id>.json*` |
 | 索引条目 | `global.archivedSessionIds`、`tables.workspaces[*].sessionIds` |
+| 内存中的 store 条目 | 宿主内存里的会话 store，移除后刷新页面不再列出它 |
 
 只要有子会话，确认行就会写明「另删 N 个子会话」，成功提示里也会重复这个数字。
 
@@ -179,18 +180,20 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
 
 - **设计上就是永久的**：无撤销、无回收站、无演练。
 - **孤儿检测是按需的**，不是后台扫描。
-- **仍然「活着」的会话，其侧边栏条目要等宿主重启后才消失。** 这是插件**唯一修不了**的
-  限制，而且它是平台边界，不是本插件的问题。UI 的会话列表是
-  `sessionQuery.listSessions()`，它把**宿主内存中的会话 store 与磁盘结果合并**，所以
-  只要该会话在本进程里被激活过（**在界面上打开过就算**），文件删掉后它依然会被列出。
-  公开途径都去不掉它：store 没有 forget/detach/delete，唯一能摘掉条目的 disposer 是
-  **创建它的 agent 生命周期持有的 capability**，插件拿不到。`workspace/session-stop` 只
-  取消工作，`AgentHandle.dispose()` 仅限持有者，emit `session/disposed` 不会移除任何东西。
-  DSH 自带的 `clean-dsh-sessions` 脚本最后也正是叫你去 **重启 `dsh web`**。
+- **活会话是通过平台内部接口请出内存的。** UI 的会话列表是
+  `sessionQuery.listSessions()`，它把**宿主内存中的会话 store 与磁盘结果合并**，所以在本
+  进程里被激活过的会话，文件删掉后仍会被列出——而且因为归档与工作区条目刚被清除，它会掉
+  进「未分组」。过去只有重启能清掉它。自 `0.3.2` 起，删除会请 store 忘记该条目：用的是
+  store 自己记录上挂着的 detach 闭包，也就是平台在 agent 所属 fiber 卸载时执行的同一套
+  卸载——移除条目、清掉弱引用挂载、派发 `session/disposed`，让其它子系统顺带释放缓存。
 
-  所以本插件改为做它能做的：**上报**该会话是否仍存活（响应里的 `live` 字段），并在成功
-  提示后追加一句说明，让这个残留入口变得有解释而不是莫名其妙。**删除本身是完整的**——
-  数据、缓存记录与所有索引条目都已移除。
+  这些成员（`SessionStore.store`、`entry.detach`）属于**内部实现**而非文档化的服务方法，
+  所以每处访问都是可选的，每种拒绝都会作为数据上报。**正在运行**的会话不会被忘记（
+  `append` 与 `flush` 需要一个存活的条目）；若将来版本改掉了这些成员的名字，删除会退回旧
+  行为而不会抛错。响应里仍然带 `live` 字段，所以真需要重启时，成功提示会照实说明。
+
+  **删除本身始终是完整的**——数据、缓存记录与所有索引条目都已移除，只有内存里的列表可能
+  滞后。
 
 ## 开发
 

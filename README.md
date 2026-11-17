@@ -91,6 +91,7 @@ it**. Per session in that subtree, matching the `clean-dsh-sessions` skill:
 | Session data directory | `<dshHome>/sessions/<project-dir>/<id>/` |
 | Cache record | `<dshHome>/storages/session_projcache/sessions/<id>.json*` |
 | Index entries | `global.archivedSessionIds`, `tables.workspaces[*].sessionIds` |
+| Live store entry | the Host's in-memory session store, so a refresh stops listing it |
 
 The confirmation says how many children will go with it whenever that count is
 above zero, and the success notice repeats the number.
@@ -220,23 +221,27 @@ and the composition needs nothing but `webServer` and `connection`.
 
 - **Permanent by design.** No undo, no Recycle Bin, no dry-run.
 - **Orphan detection is on demand**, not a background sweep.
-- **A still-live session keeps its sidebar row until the Host restarts.** This is
-  the one limitation a plugin cannot fix, and it is a platform boundary rather
-  than a defect here. The UI's session list is `sessionQuery.listSessions()`,
-  which **merges the Host's in-memory Session store** with what is on disk, so a
-  session that was ever activated in this process — opening it in the UI is
-  enough — keeps being listed after its files are gone. Nothing public removes
-  it: the store exposes no forget/detach/delete, and the one disposer that drops
-  an entry is a *capability* held by the agent lifecycle that created it, which a
-  plugin cannot obtain. `workspace/session-stop` only cancels work,
-  `AgentHandle.dispose()` is owner-only, and emitting `session/disposed` removes
-  nothing. DSH's own `clean-dsh-sessions` script ends by telling you to
-  **restart `dsh web`** for exactly this reason.
+- **A live session is asked to leave the Host's memory, through an internal
+  seam.** The UI's session list is `sessionQuery.listSessions()`, which **merges
+  the Host's in-memory Session store** with what is on disk, so a session that was
+  activated in this process kept being listed after its files were gone — and
+  surfaced under the ungrouped bucket, since its archive and workspace entries
+  had just been cleared. Historically only a restart removed it. Since `0.3.2` the
+  delete asks the store to forget the entry, using the detach closure the store's
+  own record carries, which is the same teardown the platform runs when an agent's
+  owning fiber unloads: it drops the entry, clears the weak attachment and emits
+  `session/disposed` so other subsystems release their caches.
 
-  So the plugin does what it can instead: it **reports** whether the session was
-  still live (`live` in the delete response) and appends a note to the success
-  notice, so the leftover row is explained rather than mysterious. **The deletion
-  itself is complete** — data, cache record and every index entry are gone.
+  Those members (`SessionStore.store`, `entry.detach`) are internals, not
+  documented service methods, so every access is optional and every refusal is
+  reported as data. A session that is **running** is never forgotten (`append`
+  and `flush` require a live entry), and if a future runtime renames those members
+  the delete degrades to the previous behaviour instead of throwing. The delete
+  response still carries `live`, so the success notice says when a row will need a
+  restart after all.
+
+  **The deletion itself is always complete** — data, cache record and every index
+  entry are gone; only the in-memory listing can lag.
 
 ## Development
 

@@ -228,6 +228,34 @@ and you need the underlying cause.
 node tools/browser-diag.mjs "http://127.0.0.1:3150/?token=<TOKEN>" "<chrome.exe>"
 ```
 
+## Verifying the live-store forget (manual)
+
+`host-core-check.mjs` covers the rule and every guard with a store double. There is
+deliberately **no browser script** for it, because automating it is not honest
+cheaply:
+
+- the symptom needs a session that is **live in the Host**, and the platform
+  creates a session lazily — clicking *New session* only opens a blank draft
+  (`data-conversation-session` keeps pointing at the previous id) until a first
+  message is sent, so a test would have to spend a real model call;
+- the alternative is deleting one of the user's real sessions, which a test must
+  never do;
+- an isolated `DSH_HOME` boots fine, but carries its own empty `profiles/`, so the
+  plugin would have to be installed into it first — more machinery than the
+  assertion is worth.
+
+Verify it by hand instead, on a session you were already using:
+
+1. delete an **archived** session from Settings → Archived sessions;
+2. the success notice no longer says a restart is needed;
+3. **reload the page (F5)** — the row must not reappear under the ungrouped
+   bucket, and no `dsh web` restart is required.
+
+If a restart note still appears, the store seam was refused: the session was
+running, or the runtime renamed `SessionStore.store` / `entry.detach`, and the
+delete fell back to the old behaviour. The step log in the delete response names
+which case it was (`skipped-running`, `unavailable`, `failed`).
+
 ## Notes
 
 - Every browser script launches Chrome with its own throwaway
