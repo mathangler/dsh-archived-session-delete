@@ -14,13 +14,13 @@ session log.
 
 ## Requirements
 
-- DSH `0.2.2-alpha.3` (also verified on `0.2.1-rc.2` and `0.1.7-alpha.1`)
+- DSH `0.2.2-rc.3` (also verified on `0.2.1-rc.2` and `0.1.7-alpha.1`)
 - Node.js `>=20`
 - The `web` profile (this plugin ships a browser half)
 - **Windows, macOS or Linux** — no PowerShell/`pwsh` and no POSIX shell is
   required (see [Platform support](#platform-support))
 
-Verified on DSH `0.2.2-alpha.3`, pnpm `12.4.1`.
+Verified on DSH `0.2.2-rc.3`, pnpm `12.4.1`.
 
 ## Install
 
@@ -83,7 +83,8 @@ rather than automatically, and reports its outcome in the same notice area.
 
 ### What a delete removes
 
-Per session, matching the `clean-dsh-sessions` skill:
+Deleting a session removes that session **and every subagent session beneath
+it**. Per session in that subtree, matching the `clean-dsh-sessions` skill:
 
 | Target | Location |
 |---|---|
@@ -91,8 +92,31 @@ Per session, matching the `clean-dsh-sessions` skill:
 | Cache record | `<dshHome>/storages/session_projcache/sessions/<id>.json*` |
 | Index entries | `global.archivedSessionIds`, `tables.workspaces[*].sessionIds` |
 
-**Orphan sessions** are on-disk session directories that no workspace owns and
-no archive entry hides — what deleted projects and deleted sessions leave behind.
+The confirmation says how many children will go with it whenever that count is
+above zero, and the success notice repeats the number.
+
+**Subagent sessions are never offered separately.** A session is a *root* when
+it is not a subagent, or when the parent named on its header is gone. Only roots
+are listed; children travel with their parent's delete. A subagent whose parent
+no longer exists becomes a root itself and is labelled *subagent child (parent
+session is gone)* so a broken family is visible rather than silent.
+
+**Orphan sessions** are on-disk session directories that no workspace owns, no
+archive entry hides, **and that stand on their own**. Before `0.3.0` the first
+two clauses were the whole definition, which matched every subagent in the home
+— a subagent is never workspace-accounted and never archived — so the list
+consisted of live sessions' children and deleting them damaged those sessions.
+The scan reports how many children it withheld.
+
+Lineage comes from the `origin` and `parentSession` fields of the header record
+at the start of each session log. Only records marked `origin: 'subagent'` are
+followed, which is the platform's own ancestry rule: an ordinary fork that kept
+a `parentSession` is a session in its own right and is never removed with the
+session it was forked from.
+
+If lineage cannot be read at all, the scan **refuses** and says so rather than
+guessing — an unknown parentage must never degrade into "everything is a root"
+on a destructive list.
 
 ## Platform support
 

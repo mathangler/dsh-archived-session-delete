@@ -116,11 +116,31 @@ const PROJECT = '--Users-someone-project--';
 const LIVE = 'session-11111111-1111-4111-8111-111111111111';
 const ARCHIVED = 'session-22222222-2222-4222-8222-222222222222';
 const ORPHAN = 'session-33333333-3333-4333-8333-333333333333';
+const PARENT = 'session-55555555-5555-4555-8555-555555555555';
+const CHILD_A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const CHILD_B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+const LIVE_CHILD = 'cccccccc-0000-4000-8000-00000000000c';
+const FORK = 'session-77777777-7777-4777-8777-777777777777';
 
-function plant(id, bytes) {
+/**
+ * The first line of a session log: a real header record, which is what the
+ * lineage reader parses. `extra` carries `origin` / `parentSession`, the two
+ * fields the subagent rules turn on.
+ */
+function headerLine(id, extra) {
+  const header = { version: 4, id: id, createdAt: 0, isSeeded: false, ...extra };
+  return JSON.stringify({ header: header }) + '\n';
+}
+
+/** Exact on-disk size `plant()` produces for one session. */
+function plantedBytes(id, filler, extra) {
+  return Buffer.byteLength(headerLine(id, extra)) + filler + 16;
+}
+
+function plant(id, bytes, extra) {
   const dir = join(home, 'sessions', PROJECT, id);
   mkdirSync(join(dir, 'sub'), { recursive: true });
-  writeFileSync(join(dir, 'session.jsonl'), 'x'.repeat(bytes));
+  writeFileSync(join(dir, 'session.v4.jsonl'), headerLine(id, extra) + 'x'.repeat(bytes));
   writeFileSync(join(dir, 'sub', 'blob.bin'), 'y'.repeat(16));
   writeFileSync(join(home, 'storages', 'session_projcache', 'sessions', id + '.json'), '{}');
   return dir;
@@ -135,6 +155,14 @@ try {
   const liveDir = plant(LIVE, 1000);
   const archivedDir = plant(ARCHIVED, 2000);
   const orphanDir = plant(ORPHAN, 33);
+  // Lineage fixtures: a subagent subtree whose parent is itself an orphan, a
+  // subagent of a HEALTHY session (must never be offered), and an ordinary fork
+  // that kept a parentSession but carries no `origin` (must never be cascaded).
+  const parentDir = plant(PARENT, 50);
+  const childADir = plant(CHILD_A, 20, { origin: 'subagent', parentSession: PARENT, delegationDepth: 1 });
+  const childBDir = plant(CHILD_B, 20, { origin: 'subagent', parentSession: PARENT, delegationDepth: 1 });
+  const liveChildDir = plant(LIVE_CHILD, 20, { origin: 'subagent', parentSession: LIVE, delegationDepth: 1 });
+  const forkDir = plant(FORK, 40, { parentSession: ORPHAN });
   writeFileSync(join(home, 'storages', 'session_projcache', 'sessions', ORPHAN + '.json.tmp'), '{}');
 
   const registry = fakeRegistry([ARCHIVED], [
@@ -179,12 +207,32 @@ try {
   // --- orphans -------------------------------------------------------------
   console.log('\norphans');
   const found = await handlers.orphans();
-  check('scans every session directory', found.scanned === 3, 'scanned=' + found.scanned);
+  check('scans every session directory', found.scanned === 8, 'scanned=' + found.scanned);
   check('hides an archived session from the orphan list', found.orphans.every((o) => o.id !== ARCHIVED));
   check('hides a workspace-accounted session', found.orphans.every((o) => o.id !== LIVE));
   check('finds the untracked session', found.orphans.some((o) => o.id === ORPHAN), JSON.stringify(found.orphans));
   const orphan = found.orphans.find((o) => o.id === ORPHAN);
-  check('sizes the tree recursively', orphan !== undefined && orphan.bytes === 33 + 16, 'bytes=' + (orphan && orphan.bytes));
+  check('sizes the tree recursively', orphan !== undefined && orphan.bytes === plantedBytes(ORPHAN, 33), 'bytes=' + (orphan && orphan.bytes));
+  check('reads lineage from the session logs', found.lineage === 'disk', 'lineage=' + found.lineage);
+
+  // --- subagent lineage: a live session's children are never offered --------
+  // Before this rule the orphan list matched every subagent in the home, because
+  // a subagent is never workspace-accounted and never archived. Deleting them
+  // tore the children out of healthy sessions.
+  console.log('\nsubagent lineage');
+  const orphanIds = found.orphans.map((o) => o.id);
+  check('never offers a subagent child of a healthy session', orphanIds.indexOf(LIVE_CHILD) === -1, JSON.stringify(orphanIds));
+  check(
+    'never offers a child while its parent is still listed',
+    orphanIds.indexOf(CHILD_A) === -1 && orphanIds.indexOf(CHILD_B) === -1,
+    JSON.stringify(orphanIds),
+  );
+  check('reports how many children it withheld', found.withheld === 3, 'withheld=' + found.withheld);
+  check('offers the parentless family head', orphanIds.indexOf(PARENT) !== -1, JSON.stringify(orphanIds));
+  check('offers an ordinary fork as a session of its own', orphanIds.indexOf(FORK) !== -1, JSON.stringify(orphanIds));
+  const parentRow = found.orphans.find((o) => o.id === PARENT);
+  check('counts the subagent subtree behind a row', parentRow !== undefined && parentRow.subagents === 2, JSON.stringify(parentRow));
+  check('does not mark a whole family head as detached', parentRow !== undefined && parentRow.detachedSubagent === false);
 
   // --- delete: a normal archived session ----------------------------------
   console.log('\ndelete (archived session)');
@@ -207,6 +255,25 @@ try {
     JSON.stringify(archivedDelete.steps),
   );
   check('reports the session as still live', archivedDelete.live === true, JSON.stringify(archivedDelete));
+
+  // --- delete cascades into the subagent subtree ---------------------------
+  // One delete used to remove only the session the user pointed at, leaving its
+  // children behind as parentless logs that the next scan then offered again.
+  console.log('\ndelete (cascades to subagent children)');
+  const cascade = await handlers.delete({ sessionId: PARENT });
+  check('reports success', cascade.ok === true, JSON.stringify(cascade));
+  check('reports how many children went with it', cascade.subagents === 2, JSON.stringify(cascade));
+  check('removes the parent', !existsSync(parentDir));
+  check('removes child A', !existsSync(childADir));
+  check('removes child B', !existsSync(childBDir));
+  check('leaves an unrelated live session child alone', existsSync(liveChildDir));
+  check(
+    'announces every removed id to the session list',
+    removedAnnouncements.indexOf(PARENT) !== -1
+      && removedAnnouncements.indexOf(CHILD_A) !== -1
+      && removedAnnouncements.indexOf(CHILD_B) !== -1,
+    JSON.stringify(removedAnnouncements),
+  );
 
   // --- pin set: DSH 0.1.7's second registry-global id set -----------------
   // Same double, now carrying a pin set. An id must not survive in EITHER set.
@@ -260,6 +327,9 @@ try {
   check('reports success', orphanDelete.ok === true, JSON.stringify(orphanDelete));
   check('removes the orphan data directory', !existsSync(orphanDir));
   check('removes the whole <id>.json* family', !existsSync(join(home, 'storages', 'session_projcache', 'sessions', ORPHAN + '.json.tmp')));
+  // The fork names ORPHAN as its parent but carries no `origin`, so it is an
+  // ordinary session: deleting what it was forked from must not delete it.
+  check('leaves an ordinary fork of the deleted session intact', orphanDelete.subagents === 0 && existsSync(forkDir), JSON.stringify(orphanDelete));
 
   // --- delete: an unknown id is a no-op, not an error ---------------------
   console.log('\ndelete (unknown id)');
@@ -288,12 +358,57 @@ try {
     const scanWithDenied = await handlers.orphans();
     const deniedOrphan = scanWithDenied.orphans.find((o) => o.id === DENIED);
     check('the scan lists the session despite the locked subtree', deniedOrphan !== undefined);
-    // plant() writes exactly 64 + 16 readable bytes; the locked 4096 are skipped.
-    check('the scan still counted the readable bytes', deniedOrphan !== undefined && deniedOrphan.bytes === 80, 'bytes=' + (deniedOrphan && deniedOrphan.bytes));
+    // plant() writes the header plus exactly 64 + 16 readable bytes; the locked
+    // 4096 are skipped.
+    check('the scan still counted the readable bytes', deniedOrphan !== undefined && deniedOrphan.bytes === plantedBytes(DENIED, 64), 'bytes=' + (deniedOrphan && deniedOrphan.bytes));
   }
   chmodSync(locked, 0o700);
   const deniedDelete = await handlers.delete({ sessionId: DENIED });
   check('the delete removes the locked subtree too', deniedDelete.ok === true && !existsSync(deniedDir), JSON.stringify(deniedDelete));
+
+  // --- lineage from the live sessionPersistence service --------------------
+  // Preferred over parsing logs: the service hands out headers, so this plugin
+  // never has to understand the on-disk format.
+  console.log('\nlineage from sessionPersistence');
+  const svcHome = mkdtempSync(join(tmpdir(), 'asdel-svc-'));
+  try {
+    const SVC_PARENT = 'session-88888888-8888-4888-8888-888888888888';
+    const SVC_CHILD = 'dddddddd-0000-4000-8000-00000000000d';
+    for (const id of [SVC_PARENT, SVC_CHILD]) {
+      mkdirSync(join(svcHome, 'sessions', PROJECT, id), { recursive: true });
+    }
+    const svcHandlers = createHandlers(
+      {
+        get: (name) => {
+          if (name !== 'sessionPersistence') return undefined;
+          return {
+            list: async () => [
+              { header: { id: SVC_PARENT } },
+              { header: { id: SVC_CHILD, origin: 'subagent', parentSession: SVC_PARENT } },
+            ],
+          };
+        },
+      },
+      { dshHome: svcHome },
+    );
+    const svcOrphans = await svcHandlers.orphans();
+    check('reports the persistence source', svcOrphans.lineage === 'persistence', JSON.stringify(svcOrphans));
+    check(
+      'withholds the child of a listed parent',
+      svcOrphans.orphans.length === 1 && svcOrphans.orphans[0].id === SVC_PARENT,
+      JSON.stringify(svcOrphans.orphans),
+    );
+
+    // With no service AND no readable log there is no way to tell a child from
+    // an orphan, so the scan must REFUSE: this list is destructive, and
+    // "unknown lineage" must never degrade into "everything is a root".
+    const blindHandlers = createHandlers({ get: () => undefined }, { dshHome: svcHome });
+    const blind = await blindHandlers.orphans();
+    check('refuses to list when lineage is unknown', blind.ok === false, JSON.stringify(blind));
+    check('explains the refusal', typeof blind.error === 'string' && blind.error.length > 0, JSON.stringify(blind));
+  } finally {
+    rmSync(svcHome, { recursive: true, force: true });
+  }
 
   // --- containment: a symlinked session dir never deletes its target ------
   console.log('\ncontainment');

@@ -35,10 +35,14 @@ const home = mkdtempSync(join(tmpdir(), 'asdel-route-'));
 const PROJECT = '--tmp-project--';
 const ARCHIVED = 'session-55555555-5555-4555-8555-555555555555';
 
-function plant(id, bytes) {
+function plant(id, bytes, extra) {
   const dir = join(home, 'sessions', PROJECT, id);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'session.jsonl'), 'x'.repeat(bytes));
+  // A real session log whose first line is the header record. The orphan scan
+  // reads these to tell a subagent child from a true orphan, and refuses to
+  // answer when it cannot read any of them.
+  const header = { version: 4, id: id, createdAt: 0, isSeeded: false, ...extra };
+  writeFileSync(join(dir, 'session.v4.jsonl'), JSON.stringify({ header: header }) + '\n' + 'x'.repeat(bytes));
   writeFileSync(join(home, 'storages', 'session_projcache', 'sessions', id + '.json'), '{}');
   return dir;
 }
@@ -159,6 +163,37 @@ try {
   check('announces api-session/removed', emitted.length === 1 && emitted[0][0] === 'api-session/removed' && emitted[0][1] === ARCHIVED, JSON.stringify(emitted));
   check('reports the ordered steps', Array.isArray(deletedBody.value.steps) && deletedBody.value.steps.length >= 3, JSON.stringify(deletedBody.value.steps));
   check('carries the liveness flag through the envelope', typeof deletedBody.value.live === 'boolean', JSON.stringify(deletedBody.value));
+
+  // --- subagent lineage over the wire --------------------------------------
+  // `inspect` is what the UI asks when arming an ARCHIVED row, whose subagent
+  // count the scan never sees, so its number has to be right.
+  console.log('\nsubagent lineage');
+  const PARENT = 'session-99990000-0000-4000-8000-0000000000aa';
+  const CHILD = '99990000-0000-4000-8000-0000000000c1';
+  const parentDir = plant(PARENT, 32);
+  const childDir = plant(CHILD, 32, { origin: 'subagent', parentSession: PARENT, delegationDepth: 1 });
+
+  const lineageInspect = await post('/inspect', { sessionId: PARENT });
+  const lineageBody = await lineageInspect.json();
+  check(
+    'inspect reports the subagent subtree behind a row',
+    lineageBody.ok === true && lineageBody.value.subagents === 1,
+    JSON.stringify(lineageBody.value),
+  );
+  check('inspect names the lineage source', lineageBody.ok === true && lineageBody.value.lineage === 'disk', JSON.stringify(lineageBody.value));
+
+  const lineageOrphans = await post('/orphans', {});
+  const lineageOrphansBody = await lineageOrphans.json();
+  const listed = lineageOrphansBody.ok === true ? lineageOrphansBody.value.orphans.map((o) => o.id) : [];
+  check('the scan withholds a child of a listed parent', listed.indexOf(CHILD) === -1, JSON.stringify(listed));
+  check('the scan still lists the family head', listed.indexOf(PARENT) !== -1, JSON.stringify(listed));
+  check('the scan counts what it withheld', lineageOrphansBody.ok === true && lineageOrphansBody.value.withheld === 1, JSON.stringify(lineageOrphansBody.value));
+
+  const lineageDelete = await post('/delete', { sessionId: PARENT });
+  const lineageDeleteBody = await lineageDelete.json();
+  check('the delete takes the child with it', lineageDeleteBody.ok === true && !existsSync(childDir), JSON.stringify(lineageDeleteBody.value));
+  check('the delete reports the child count', lineageDeleteBody.ok === true && lineageDeleteBody.value.subagents === 1, JSON.stringify(lineageDeleteBody.value));
+  check('the parent is gone too', !existsSync(parentDir));
 } finally {
   await new Promise((resolve) => server.close(resolve));
   rmSync(home, { recursive: true, force: true });

@@ -78,6 +78,38 @@ Validated both ways: it passes on the current build and **fails on the previous
 one** (8 failed checks, including the misplacement itself), so it genuinely
 discriminates rather than merely passing.
 
+## `subagent-check.mjs` — real browser, subagent lineage
+
+Guards the two data-loss defects fixed in `0.3.0`:
+
+1. the orphan scan matched **every** subagent session in the home, because a
+   subagent is never workspace-accounted and never archived — on a real machine
+   that made the list 100% children of healthy sessions;
+2. deleting a session removed only that session, leaving its children behind as
+   parentless logs the next scan then offered again.
+
+It plants a real fixture family in the DSH home (a root, two subagent children,
+and an unrelated root), drives the Settings UI, and asserts that the scan lists
+only the two roots, that it reports the withheld children, that the confirmation
+names the child count, and that confirming removes parent **and** children while
+leaving the control root alone. Everything it plants is deleted in a `finally`.
+
+```bash
+node tools/subagent-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" [dshHome]
+```
+
+**It writes into the real DSH home** (unlike the other browser checks), so run it
+against a Harness you do not mind touching; the fixture project directory is
+removed on exit either way.
+
+Fixture logs are zstd-framed `session.v4.jsonl.zstd`, which is what the
+configured backend expects: a plain `.jsonl` in this home makes the workspace
+registry complain ("uses .jsonl, but this backend is configured for compression
+zstd").
+
+Verified to be discriminating: against the pre-fix host half it fails six checks,
+and its scan reports 25 orphans where the fixed build reports 0 plus 21 withheld.
+
 ## `bundle-load.mjs` — no browser
 
 Loads the real client bundles with a `window.__ModuleLoader__` stub and a

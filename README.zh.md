@@ -12,13 +12,13 @@ DSH 本身没有删除会话的能力——归档只是把会话隐藏起来，G
 
 ## 环境要求
 
-- DSH `0.2.2-alpha.3`（另已验证 `0.2.1-rc.2` 与 `0.1.7-alpha.1`）
+- DSH `0.2.2-rc.3`（另已验证 `0.2.1-rc.2` 与 `0.1.7-alpha.1`）
 - Node.js `>=20`
 - `web` profile（本插件包含浏览器端）
 - **Windows、macOS 或 Linux** —— 不需要 PowerShell/`pwsh`，也不需要 POSIX shell
   （见[平台支持](#平台支持)）
 
-已验证：DSH `0.2.2-alpha.3`、pnpm `12.4.1`。
+已验证：DSH `0.2.2-rc.3`、pnpm `12.4.1`。
 
 ## 安装
 
@@ -73,7 +73,8 @@ dsh plugin --profile web remove dsh-archived-session-delete
 
 ### 一次删除会移除什么
 
-与 `clean-dsh-sessions` skill 对齐，针对单个会话：
+删除一个会话时，会连同**它下面的所有子 agent 会话**一起删除。子树中的每个会话，均与
+`clean-dsh-sessions` skill 对齐：
 
 | 目标 | 位置 |
 |---|---|
@@ -81,7 +82,23 @@ dsh plugin --profile web remove dsh-archived-session-delete
 | 缓存记录 | `<dshHome>/storages/session_projcache/sessions/<id>.json*` |
 | 索引条目 | `global.archivedSessionIds`、`tables.workspaces[*].sessionIds` |
 
-**孤儿会话**是磁盘上无工作区归属、也未归档的会话目录——删除项目、删除会话后留下的残留。
+只要有子会话，确认行就会写明「另删 N 个子会话」，成功提示里也会重复这个数字。
+
+**子会话不会被单独列出。** 一个会话是「根」当且仅当：它不是子会话，或者它头部记录的
+父会话已经不存在。列表只显示根；子会话随父会话一起删除。父会话已消失的子会话本身会
+成为根，并标注为**子会话（主会话已不存在）**，让断裂的族谱可见而不是无声无息。
+
+**孤儿会话**是磁盘上无工作区归属、无归档条目、**且自立成根**的会话目录。在 `0.3.0`
+之前，前两个条件就是全部定义，于是它匹配了家里**每一个**子会话——因为子会话从不被
+工作区记账，也从不被归档——所以列表里全是活会话的子会话，删除它们会破坏那些会话。
+现在扫描会报告它扣留了多少个子会话。
+
+父子关系取自每个会话日志开头那条头部记录里的 `origin` 与 `parentSession`。只有标记为
+`origin: 'subagent'` 的记录才会继续上溯，这是平台自己的族谱规则：普通的 fork 即使保留
+了 `parentSession`，也是独立会话，绝不随被 fork 的会话一起删除。
+
+如果完全读不到父子关系，扫描会**明确拒绝**而不是猜测——在这种破坏性列表上，「未知」
+绝不能被降级成「一切都是根」。
 
 ## 平台支持
 
