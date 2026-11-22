@@ -124,7 +124,7 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
 而不是目录；`cacheRoot` 也写成了反斜杠。
 
 `0.2.0` 彻底移除了对 shell 的依赖：不再注入 `ctx.shell`，composition 只需要
-`webServer` 与 `connection`。
+`webServer`。
 
 ## 实现要点
 
@@ -161,7 +161,7 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   只保留一条」的去重逻辑。两者都保留：在 `0.1.7` 上无害，且若未来版本恢复了该 id 的
   原生页面，删除按钮仍能生效。
 - **传输。** 在 composition 的 `webServer` 上注册单个 JSON 路由
-  （`/archived-session-delete`），读取 body 之前先经 `connection.requestRejection(req)`
+  （`/archived-session-delete`），由该路由自身的 `auth: 'required'` 策略（也是平台默认值）在处理器之前完成准入
   信任围栏。业务失败走 200 信封，只有传输层故障使用 4xx/5xx。
 - **文件操作全部落在 `lib/host-core.js` 的 `node:fs` 上。** 该模块不碰传输层、也不依赖
   平台，因此 HTTP 适配层得以保持轻薄可审计，删除规则也能在**无浏览器、无 shell、无 DSH

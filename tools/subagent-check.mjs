@@ -217,7 +217,16 @@ try {
   check('never lists a subagent child of a listed parent', titles.indexOf(CHILD_1) === -1 && titles.indexOf(CHILD_2) === -1, JSON.stringify(titles));
 
   const scanNotice = await evaluate(`window.__asdel.notice()`);
-  check('the scan notice reports the withheld children', /2/.test(String(scanNotice)) && /忽略|ignored/i.test(String(scanNotice)), JSON.stringify(scanNotice));
+  // The home may already hold unrelated orphans, so the count is READ OUT of the
+  // message instead of hardcoded: this run planted exactly two children, so the
+  // withheld number must be at least two.
+  const withheldMatch = /(\d+)\s*个子会话|(\d+)\s*subagent/i.exec(String(scanNotice));
+  const withheldReported = withheldMatch === null ? NaN : Number(withheldMatch[1] ?? withheldMatch[2]);
+  check(
+    'the scan notice reports the withheld children',
+    /忽略|ignored/i.test(String(scanNotice)) && Number.isFinite(withheldReported) && withheldReported >= 2,
+    JSON.stringify({ notice: scanNotice, withheldReported }),
+  );
 
   // Arm the parent and read the confirmation copy.
   const parentAt = titles.indexOf(PARENT);

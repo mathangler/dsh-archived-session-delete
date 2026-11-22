@@ -70,9 +70,6 @@ const ctx = {
       return () => {};
     },
   },
-  connection: {
-    requestRejection: (req) => (req.headers['x-test-reject'] === '1' ? 401 : undefined),
-  },
   effect: (fn) => {
     fn();
   },
@@ -129,8 +126,11 @@ try {
   const huge = await post('/inspect', JSON.stringify({ pad: 'z'.repeat(70 * 1024) }));
   check('an oversized body is 413', huge.status === 413, 'status=' + huge.status);
 
-  const rejected = await post('/inspect', { sessionId: ARCHIVED }, { 'x-test-reject': '1' });
-  check('the connection fence is consulted first', rejected.status === 401, 'status=' + rejected.status);
+  check('the route is registered with auth: required', route.auth === 'required', String(route.auth));
+  check('the route never opts out of authentication', route.auth !== 'anonymous', String(route.auth));
+  check('the host half no longer depends on the connection service', inject.indexOf('connection') === -1, inject.join(','));
+
+  // Authentication is the platform's job: see the policy assertions above.
 
   console.log('\ninspect');
   const inspected = await post('/inspect', { sessionId: ARCHIVED });

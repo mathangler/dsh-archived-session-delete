@@ -146,7 +146,7 @@ assumptions failed for the same reason: a hardcoded `'\\'` path joiner produced
 `cacheRoot` was spelled with backslashes.
 
 `0.2.0` removes the shell dependency entirely. `ctx.shell` is no longer injected
-and the composition needs nothing but `webServer` and `connection`.
+and the composition needs nothing but `webServer`.
 
 ## Implementation notes
 
@@ -196,7 +196,7 @@ and the composition needs nothing but `webServer` and `connection`.
   retained: harmless on `0.1.7`, and they keep the delete action mounted if a
   future release restores a shipped page for this id.
 - **Transport.** One JSON route (`/archived-session-delete`) on the
-  composition's `webServer`, fenced by `connection.requestRejection(req)`
+  composition's `webServer`, gated by the route's own `auth: 'required'` policy (also the platform default)
   before any body read. Business failures ride the 200 envelope; only transport
   faults use 4xx/5xx.
 - **Filesystem work lives in `lib/host-core.js` on `node:fs`.** That module is
