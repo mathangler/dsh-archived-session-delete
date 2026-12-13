@@ -124,7 +124,7 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
 而不是目录；`cacheRoot` 也写成了反斜杠。
 
 `0.2.0` 彻底移除了对 shell 的依赖：不再注入 `ctx.shell`，composition 只需要
-`webServer`。
+`webServer`；RPC 通道另外等待 `connection`。
 
 ## 实现要点
 
@@ -160,13 +160,21 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   `priority: -1` 注册（平台自己推荐的遮蔽方式），并带有一小段「同一文案的重复导航行
   只保留一条」的去重逻辑。两者都保留：在 `0.1.7` 上无害，且若未来版本恢复了该 id 的
   原生页面，删除按钮仍能生效。
-- **传输。** 在 composition 的 `webServer` 上注册单个 JSON 路由
-  （`/archived-session-delete`），由该路由自身的 `auth: 'required'` 策略（也是平台默认值）在处理器之前完成准入
-  信任围栏。业务失败走 200 信封，只有传输层故障使用 4xx/5xx。
+- **传输。** 通过 `connection.rpc.handle` 注册单个 RPC 通道（`/archived-session-delete`），
+  与随附的 Timeline 插件用的是同一套接口。挂载、Host/Origin 来源校验、浏览器凭据校验、JSON 信封
+  与 `rpcId` 关联都由平台的 Connection 服务负责，插件只保留属于自己的部分：**仅限 owner** 的准入
+  判定（`peer.principal.kind === 'owner'`——通道会放行任何在线 Peer，而这个通道会删文件）、
+  64 KiB 载荷上限、端点校验，以及把业务失败放进 value 信封，让它显示在提示区而不是变成传输错误。
 - **文件操作全部落在 `lib/host-core.js` 的 `node:fs` 上。** 该模块不碰传输层、也不依赖
-  平台，因此 HTTP 适配层得以保持轻薄可审计，删除规则也能在**无浏览器、无 shell、无 DSH
+  平台，因此通道适配层得以保持轻薄可审计，删除规则也能在**无浏览器、无 shell、无 DSH
   进程**的条件下验证（见[开发](#开发)）。删除路径被限制在 DSH home 之内；符号链接目录只
   计入体积、绝不被遍历；递归删除遇到符号链接时删除的是链接本身，而非它指向的内容。
+- **已被遗忘的实时会话会被再清扫一次。** 从 DSH `0.3.0` 起，销毁会话本身会再次写盘：
+  投影缓存在 `session/disposed` 时会无条件重写检查点，JSONL 持久化提供方也会关闭写入器并做最后一次
+  drain。两者都可能把刚删掉的东西重建出来，因此删除在忘记会话之后会重新检查并清扫残留，而不是盲信第一遍。
+  不在实时表中的会话不会触发这一步。
+- **本插件读取的磁盘布局是 JSONL 那种。** 会话目录与日志头是血缘关系的权威来源；如果某个 profile
+  换成数据库持久化提供方，归档列表仍然可用，但孤儿扫描将没有可枚举的对象。
 - **投影缓存通过它所属的 domain 清除，而不是去删那个文件。** `session_projcache` 是
   **写回式（write-behind）**存储：记录活在 storage domain 的内存表里，`<id>.json` 只是
   它的持久化镜像。只删文件会留下内存记录，于是下一次写回——5 秒检查点、`turn/end`，甚至

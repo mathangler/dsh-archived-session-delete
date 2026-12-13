@@ -125,6 +125,9 @@ function fakeSessionStore(liveIds, options) {
         if (!entries.has(id)) return;
         entries.delete(id);
         detached.push(id);
+        // Models the platform's `session/disposed` side effects: disposing a live
+        // session writes again (the projection checkpoint) instead of staying put.
+        if (typeof settings.onDetach === 'function') settings.onDetach(id);
       };
     }
     entries.set(id, entry);
@@ -296,6 +299,38 @@ try {
   check('asks the live store to forget the deleted session', liveStore.detached.indexOf(ARCHIVED) !== -1, JSON.stringify(liveStore.detached));
   check('reports the store forget step', archivedDelete.steps.some((s) => String(s).indexOf('live session store') !== -1), JSON.stringify(archivedDelete.steps));
   check('reports the session as no longer live after the forget', archivedDelete.live === false, JSON.stringify(archivedDelete));
+
+  // --- disposal write-back sweep -------------------------------------------
+  // DSH 0.3.0 writes AGAIN while a session is disposed: on `session/disposed`
+  // the projection cache re-puts its checkpoint (`flushSoft` -> `write` ->
+  // `table.put`, with no dirty check) and the JSONL provider closes its writer,
+  // which drains one final time. A delete that forgets the session AFTER clearing
+  // its files therefore gets its work undone for any session that was live. The
+  // delete must sweep the residue it just caused.
+  console.log('\ndisposal write-back sweep');
+  const RESIDUE = 'session-44444444-4444-4444-8444-444444444444';
+  const residueDir = plant(RESIDUE, 16);
+  const residueCache = join(home, 'storages', 'session_projcache', 'sessions', RESIDUE + '.json');
+  check('the fixture starts with a cache record', existsSync(residueCache));
+  const rewriter = fakeSessionStore([RESIDUE], {
+    onDetach: function (id) {
+      // Exactly what the platform's detached-session handler does to the cache.
+      writeFileSync(join(home, 'storages', 'session_projcache', 'sessions', id + '.json'), '{"checkpoint":"rewritten"}');
+    },
+  });
+  const residueHandlers = createHandlers(
+    { get: (name) => (name === 'sessions' ? rewriter : undefined) },
+    { dshHome: home, emitRemoved: () => {} },
+  );
+  const residueResult = await residueHandlers.delete({ sessionId: RESIDUE });
+  check('the delete reports success', residueResult.ok === true, JSON.stringify(residueResult));
+  check('the data directory is gone', !existsSync(residueDir));
+  check('the re-created projcache record is swept away', !existsSync(residueCache), 'residue left at ' + residueCache);
+  check(
+    'the sweep is reported in the steps',
+    residueResult.steps.some((s) => String(s).indexOf('recreated by session disposal') !== -1),
+    JSON.stringify(residueResult.steps),
+  );
 
   // --- the exact orphan rule -------------------------------------------------
   // A child is an orphan ONLY when its parent session is gone. A parent that

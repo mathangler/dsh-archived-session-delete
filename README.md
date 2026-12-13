@@ -146,7 +146,8 @@ assumptions failed for the same reason: a hardcoded `'\\'` path joiner produced
 `cacheRoot` was spelled with backslashes.
 
 `0.2.0` removes the shell dependency entirely. `ctx.shell` is no longer injected
-and the composition needs nothing but `webServer`.
+and the row itself needs nothing but `webServer`; the RPC channel additionally
+waits for `connection`.
 
 ## Implementation notes
 
@@ -195,16 +196,31 @@ and the composition needs nothing but `webServer`.
   small dedup that retires a second nav row for the same label. Both are
   retained: harmless on `0.1.7`, and they keep the delete action mounted if a
   future release restores a shipped page for this id.
-- **Transport.** One JSON route (`/archived-session-delete`) on the
-  composition's `webServer`, gated by the route's own `auth: 'required'` policy (also the platform default)
-  before any body read. Business failures ride the 200 envelope; only transport
-  faults use 4xx/5xx.
+- **Transport.** One RPC channel (`/archived-session-delete`) registered with
+  `connection.rpc.handle`, the same seam the shipped Timeline plugin uses. The
+  platform's Connection service owns the mount, the Host/Origin authority check,
+  the browser credential check, the JSON envelopes and `rpcId` correlation, so the
+  plugin keeps only what is its own: an **owner-only** gate
+  (`peer.principal.kind === 'owner'`, because the channel admits every live Peer
+  and this one deletes files), a 64 KiB payload ceiling, endpoint validation, and
+  business failures inside the value envelope so they reach the notice area
+  instead of turning into a transport error.
 - **Filesystem work lives in `lib/host-core.js` on `node:fs`.** That module is
-  transport-free and platform-free, which keeps the HTTP adapter a thin,
+  transport-free and platform-free, which keeps the channel adapter a thin,
   auditable shim and lets the delete rules be exercised with no browser, no
   shell and no DSH process (see [Development](#development)). Removals are
   confined to the DSH home, symlinked directories are counted but never
   traversed, and `fs.rm` removes a symlink rather than what it points at.
+- **A live session is swept after being forgotten.** Since DSH `0.3.0`,
+  disposing a session writes again: the projection cache re-puts its checkpoint
+  on `session/disposed` and the JSONL persistence provider closes its writer,
+  which drains one final time. Both can recreate exactly what the delete just
+  removed, so the delete re-checks and sweeps the residue instead of trusting
+  the first pass. Sessions that were not live skip it entirely.
+- **The on-disk layout this plugin reads is the JSONL one.** Session directories
+  and their log headers are the authoritative lineage source; a profile that swaps
+  in a database-backed persistence provider keeps the archived list working but
+  would leave the orphan scan with nothing to enumerate.
 - **The projection cache is evicted through its owning domain, not by deleting
   its file.** `session_projcache` is a *write-behind* store: the record lives in
   the storage domain's in-memory table and `<id>.json` is only its durable

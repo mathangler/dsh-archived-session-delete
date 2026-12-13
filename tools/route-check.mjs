@@ -1,21 +1,26 @@
 /**
- * route-check.mjs — end-to-end check of the host half's HTTP route.
+ * route-check.mjs — end-to-end check of the host half's RPC channel.
  *
  * Boots the real `apply()` from `lib/index.js` against a minimal Cordis-like
- * context, binds the handler it registers to a real loopback HTTP server, and
- * drives it with real `fetch` requests over a synthetic DSH home.
+ * context, captures the channel handler it registers on `connection.rpc.handle`,
+ * and drives it over a synthetic DSH home.
  *
- * This is the layer the browser half actually talks to, so it proves the wiring
- * (route prefix, trust fence, envelope, method/content-type/endpoint guards)
- * after the transport rewrite — and, importantly, that the plugin now declares
- * NO dependency on `ctx.shell`.
+ * This is the layer the browser half actually talks to. Since DSH `0.3.0` the
+ * transport is the platform's Connection RPC channel, so what needs proving is
+ * no longer HTTP plumbing (method/content-type/body guards are the bridge's job
+ * now) but the things this plugin still owns:
+ *
+ *   - the channel name and the `connection` dependency;
+ *   - the owner-only authorization gate in front of a route that deletes files;
+ *   - endpoint, payload-shape and payload-size refusals;
+ *   - business failures staying inside the envelope instead of throwing;
+ *   - the delete rules themselves (cascade, archive bookkeeping, announcement).
  *
  * Usage:
  *   node tools/route-check.mjs
  *
  * Exits 0 when every assertion holds, 1 otherwise.
  */
-import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,41 +63,51 @@ const registry = {
   },
 };
 
+const OWNER = { principal: { kind: 'owner' } };
+const REMOTE = { principal: { kind: 'remote' } };
+
 const emitted = [];
-/** The registered route entry, captured from `webServer.register(...)`. */
-let route = null;
+/** The channel registration captured from `connection.rpc.handle(...)`. */
+let registered = null;
+/** Names the plugin awaited through `ctx.inject(...)`. */
+const awaited = [];
 const ctx = {
   get: (name) => (name === 'workspaceRegistry' ? registry : undefined),
   emit: (event, payload) => emitted.push([event, payload]),
-  webServer: {
-    register: (entry) => {
-      route = entry;
-      return () => {};
-    },
-  },
   effect: (fn) => {
     fn();
+  },
+  inject: (names, callback) => {
+    awaited.push(names.join(','));
+    callback({
+      connection: {
+        rpc: {
+          handle: (channel, handler) => {
+            registered = { channel: channel, handler: handler };
+            return async () => {};
+          },
+        },
+      },
+    });
   },
 };
 
 apply(ctx);
 
-if (route === null) {
-  console.log('apply() registered no route');
+if (registered === null) {
+  console.log('apply() registered no channel');
   process.exit(1);
 }
 
-const server = createServer((req, res) => route.handler(req, res));
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const base = 'http://127.0.0.1:' + server.address().port + CHANNEL;
-const post = (path, body, headers) =>
-  fetch(base + path, {
-    method: 'POST',
-    headers: Object.assign({ 'content-type': 'application/json' }, headers),
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  });
+/** Drive one endpoint the way the bridge does. */
+function call(endpoint, payload, options) {
+  const settings = options ?? {};
+  const peer = settings.peer === undefined ? OWNER : settings.peer;
+  const signal = settings.signal ?? new AbortController().signal;
+  return registered.handler(endpoint, payload, signal, peer);
+}
 
-console.log('route-check on ' + process.platform + ' — route ' + route.path);
+console.log('route-check on ' + process.platform + ' — channel ' + registered.channel);
 
 try {
   mkdirSync(join(home, 'sessions', PROJECT), { recursive: true });
@@ -100,71 +115,62 @@ try {
   const archivedDir = plant(ARCHIVED, 128);
 
   console.log('\nwiring');
-  check('apply() registers a prefix route', route.kind === 'prefix', String(route.kind));
-  check('the route path is the client channel', route.path === CHANNEL, String(route.path));
+  check('the channel path is the client channel', registered.channel === CHANNEL, String(registered.channel));
   check('the plugin no longer injects the shell service', inject.indexOf('shell') === -1, inject.join(','));
+  check('the channel waits for the connection service', awaited.indexOf('connection') !== -1, awaited.join(' | '));
+  check('the channel does not depend on webServer', awaited.indexOf('webServer') === -1, awaited.join(' | '));
 
-  console.log('\ntransport guards');
-  const getResponse = await fetch(base + '/inspect', { method: 'GET' });
-  check('a non-POST is 405', getResponse.status === 405, 'status=' + getResponse.status);
-  check('a non-POST advertises Allow: POST', getResponse.headers.get('allow') === 'POST');
+  // --- authorization -------------------------------------------------------
+  // The channel admits any live Peer; this one deletes files, so the owner check
+  // is the plugin's own job and has to be pinned.
+  console.log('\nauthorization');
+  const noPeer = await call('orphans', {}, { peer: null });
+  check('a call with no peer is refused', noPeer.ok === false, JSON.stringify(noPeer));
+  check('the refusal names authorization', noPeer.ok === false && noPeer.error.code === 'archived-session-delete/forbidden', JSON.stringify(noPeer));
+  const remote = await call('delete', { sessionId: ARCHIVED }, { peer: REMOTE });
+  check('a non-owner peer cannot delete', remote.ok === false, JSON.stringify(remote));
+  check('a non-owner refusal does not touch the session', existsSync(archivedDir));
 
-  const badType = await post('/inspect', { sessionId: ARCHIVED }, { 'content-type': 'text/plain' });
-  check('a non-JSON content type is 415', badType.status === 415, 'status=' + badType.status);
-
-  const unknown = await post('/nope', {});
-  check('an unknown endpoint is 404', unknown.status === 404, 'status=' + unknown.status);
-
-  // Percent-encoded, so `fetch` does not collapse it before it reaches the
-  // route's own endpoint regex — this really exercises that guard.
-  const traversal = await post('/%2e%2e%2f%2e%2e%2fetc%2fpasswd', {});
-  check('an encoded traversal endpoint is 404', traversal.status === 404, 'status=' + traversal.status);
-
-  const badJson = await post('/inspect', '{not json');
-  check('malformed JSON is 400', badJson.status === 400, 'status=' + badJson.status);
-
-  const huge = await post('/inspect', JSON.stringify({ pad: 'z'.repeat(70 * 1024) }));
-  check('an oversized body is 413', huge.status === 413, 'status=' + huge.status);
-
-  check('the route is registered with auth: required', route.auth === 'required', String(route.auth));
-  check('the route never opts out of authentication', route.auth !== 'anonymous', String(route.auth));
-  check('the host half no longer depends on the connection service', inject.indexOf('connection') === -1, inject.join(','));
-
-  // Authentication is the platform's job: see the policy assertions above.
+  console.log('\npayload guards');
+  const unknown = await call('nope', {});
+  check('an unknown endpoint is refused', unknown.ok === false && unknown.error.code === 'archived-session-delete/unknown-endpoint', JSON.stringify(unknown));
+  const badShape = await call('inspect', 'not-an-object');
+  check('a non-object payload is refused', badShape.ok === false && badShape.error.code === 'archived-session-delete/bad-payload', JSON.stringify(badShape));
+  const huge = await call('inspect', { pad: 'z'.repeat(70 * 1024) });
+  check('an oversized payload is refused', huge.ok === false && huge.error.code === 'archived-session-delete/too-large', JSON.stringify(huge).slice(0, 160));
+  const aborted = new AbortController();
+  aborted.abort();
+  const cancelled = await call('orphans', {}, { signal: aborted.signal });
+  check('a cancelled request is refused', cancelled.ok === false && cancelled.error.code === 'archived-session-delete/aborted', JSON.stringify(cancelled));
 
   console.log('\ninspect');
-  const inspected = await post('/inspect', { sessionId: ARCHIVED });
-  const inspectedBody = await inspected.json();
-  check('answers 200', inspected.status === 200, 'status=' + inspected.status);
-  check('wraps the value in the success envelope', inspectedBody.ok === true && inspectedBody.value !== undefined, JSON.stringify(inspectedBody));
-  const inspectedValue = inspectedBody.ok === true ? inspectedBody.value : null;
+  const inspected = await call('inspect', { sessionId: ARCHIVED });
+  check('answers ok', inspected.ok === true, JSON.stringify(inspected));
+  const inspectedValue = inspected.ok === true ? inspected.value : null;
   check('locates the on-disk session dir', inspectedValue !== null && inspectedValue.dirs === 1, JSON.stringify(inspectedValue));
   check('locates the projcache record', inspectedValue !== null && inspectedValue.cache === 1, JSON.stringify(inspectedValue));
   check('does not modify anything', existsSync(archivedDir));
 
-  const badId = await post('/inspect', { sessionId: '../../etc' });
-  const badIdBody = await badId.json();
-  check('a malformed id rides the 200 envelope as a business failure', badId.status === 200 && badIdBody.value.ok === false, JSON.stringify(badIdBody));
+  const badId = await call('inspect', { sessionId: '../../etc' });
+  check('a malformed id rides the success envelope as a business failure', badId.ok === true && badId.value.ok === false, JSON.stringify(badId));
 
   console.log('\norphans');
-  const orphans = await post('/orphans', {});
-  const orphansBody = await orphans.json();
-  check('answers 200', orphans.status === 200, 'status=' + orphans.status);
-  check('counts the scanned session', orphansBody.value.scanned === 1, JSON.stringify(orphansBody.value));
-  check('the archived session is not an orphan', orphansBody.value.orphans.length === 0, JSON.stringify(orphansBody.value));
+  const orphans = await call('orphans', {});
+  check('answers ok', orphans.ok === true, JSON.stringify(orphans));
+  check('counts the scanned session', orphans.ok === true && orphans.value.scanned === 1, JSON.stringify(orphans.value));
+  check('the archived session is not an orphan', orphans.ok === true && orphans.value.orphans.length === 0, JSON.stringify(orphans.value));
 
   console.log('\ndelete');
-  const deleted = await post('/delete', { sessionId: ARCHIVED });
-  const deletedBody = await deleted.json();
-  check('answers 200', deleted.status === 200, 'status=' + deleted.status);
-  check('reports success', deletedBody.value.ok === true, JSON.stringify(deletedBody.value));
+  const deleted = await call('delete', { sessionId: ARCHIVED });
+  check('answers ok', deleted.ok === true, JSON.stringify(deleted));
+  check('reports success', deleted.ok === true && deleted.value.ok === true, JSON.stringify(deleted.value));
   check('removes the data directory', !existsSync(archivedDir));
   check('drops the archive entry', registry.archivedSessionIds.indexOf(ARCHIVED) === -1);
   check('announces api-session/removed', emitted.length === 1 && emitted[0][0] === 'api-session/removed' && emitted[0][1] === ARCHIVED, JSON.stringify(emitted));
-  check('reports the ordered steps', Array.isArray(deletedBody.value.steps) && deletedBody.value.steps.length >= 3, JSON.stringify(deletedBody.value.steps));
-  check('carries the liveness flag through the envelope', typeof deletedBody.value.live === 'boolean', JSON.stringify(deletedBody.value));
+  check('reports the ordered steps', deleted.ok === true && Array.isArray(deleted.value.steps) && deleted.value.steps.length >= 3, JSON.stringify(deleted.ok === true ? deleted.value.steps : deleted));
+  check('carries the liveness flag through the envelope', deleted.ok === true && typeof deleted.value.live === 'boolean', JSON.stringify(deleted.value));
 
-  // --- subagent lineage over the wire --------------------------------------
+  // --- subagent lineage over the channel -----------------------------------
   // `inspect` is what the UI asks when arming an ARCHIVED row, whose subagent
   // count the scan never sees, so its number has to be right.
   console.log('\nsubagent lineage');
@@ -173,29 +179,25 @@ try {
   const parentDir = plant(PARENT, 32);
   const childDir = plant(CHILD, 32, { origin: 'subagent', parentSession: PARENT, delegationDepth: 1 });
 
-  const lineageInspect = await post('/inspect', { sessionId: PARENT });
-  const lineageBody = await lineageInspect.json();
+  const lineageInspect = await call('inspect', { sessionId: PARENT });
   check(
     'inspect reports the subagent subtree behind a row',
-    lineageBody.ok === true && lineageBody.value.subagents === 1,
-    JSON.stringify(lineageBody.value),
+    lineageInspect.ok === true && lineageInspect.value.subagents === 1,
+    JSON.stringify(lineageInspect.value),
   );
-  check('inspect names the lineage source', lineageBody.ok === true && lineageBody.value.lineage === 'disk', JSON.stringify(lineageBody.value));
+  check('inspect names the lineage source', lineageInspect.ok === true && lineageInspect.value.lineage === 'disk', JSON.stringify(lineageInspect.value));
 
-  const lineageOrphans = await post('/orphans', {});
-  const lineageOrphansBody = await lineageOrphans.json();
-  const listed = lineageOrphansBody.ok === true ? lineageOrphansBody.value.orphans.map((o) => o.id) : [];
+  const lineageOrphans = await call('orphans', {});
+  const listed = lineageOrphans.ok === true ? lineageOrphans.value.orphans.map((o) => o.id) : [];
   check('the scan withholds a child of a listed parent', listed.indexOf(CHILD) === -1, JSON.stringify(listed));
   check('the scan still lists the family head', listed.indexOf(PARENT) !== -1, JSON.stringify(listed));
-  check('the scan counts what it withheld', lineageOrphansBody.ok === true && lineageOrphansBody.value.withheld === 1, JSON.stringify(lineageOrphansBody.value));
+  check('the scan counts what it withheld', lineageOrphans.ok === true && lineageOrphans.value.withheld === 1, JSON.stringify(lineageOrphans.value));
 
-  const lineageDelete = await post('/delete', { sessionId: PARENT });
-  const lineageDeleteBody = await lineageDelete.json();
-  check('the delete takes the child with it', lineageDeleteBody.ok === true && !existsSync(childDir), JSON.stringify(lineageDeleteBody.value));
-  check('the delete reports the child count', lineageDeleteBody.ok === true && lineageDeleteBody.value.subagents === 1, JSON.stringify(lineageDeleteBody.value));
+  const lineageDelete = await call('delete', { sessionId: PARENT });
+  check('the delete takes the child with it', lineageDelete.ok === true && !existsSync(childDir), JSON.stringify(lineageDelete.value));
+  check('the delete reports the child count', lineageDelete.ok === true && lineageDelete.value.subagents === 1, JSON.stringify(lineageDelete.value));
   check('the parent is gone too', !existsSync(parentDir));
 } finally {
-  await new Promise((resolve) => server.close(resolve));
   rmSync(home, { recursive: true, force: true });
 }
 

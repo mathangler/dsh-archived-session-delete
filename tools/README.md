@@ -29,10 +29,14 @@ ever ran on Windows.
 ## `route-check.mjs` — no browser, no arguments
 
 Boots the real `apply()` from `lib/index.js` against a minimal Cordis-like
-context, binds the route it registers to a real loopback HTTP server, and drives
-it with real `fetch` requests: the method/content-type/endpoint/size guards, the
-`connection.requestRejection` fence, the success and business-failure envelopes,
-and a full delete. It also asserts that the plugin no longer injects `shell`.
+context, captures the channel handler it registers on `connection.rpc.handle`,
+and drives it the way the platform bridge does. Since the transport moved to the
+Connection RPC channel, HTTP plumbing is no longer this plugin's job, so what it
+proves is what the plugin still owns: the owner-only gate in front of a route
+that deletes files, the endpoint/payload-shape/payload-size refusals, cancelled
+requests, business failures staying inside the value envelope, and a full delete
+including the subagent cascade. It also asserts that the plugin no longer injects
+`shell` and does not depend on `webServer`.
 
 ```bash
 node tools/route-check.mjs
