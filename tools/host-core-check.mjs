@@ -332,6 +332,32 @@ try {
     JSON.stringify(residueResult.steps),
   );
 
+  // --- a throwing announcement must not abort the delete -------------------
+  // Cordis 0.3 aggregates listener failures of `ctx.emit` into an AggregateError
+  // thrown at the caller. The `api-session/removed` announcement is one step of
+  // a delete, not the delete itself: a third-party listener throwing must not
+  // leave the session half-deleted or hide the rest of the work.
+  console.log('\nannouncement failure isolation');
+  const UNLUCKY = 'session-66666666-6666-4666-8666-666666666666';
+  const unroulyDir = plant(UNLUCKY, 16);
+  const throwingHandlers = createHandlers(
+    { get: () => undefined },
+    {
+      dshHome: home,
+      emitRemoved: () => {
+        throw new AggregateError([new Error('listener blew up')], 'one or more listeners of event "api-session/removed" failed');
+      },
+    },
+  );
+  const announceResult = await throwingHandlers.delete({ sessionId: UNLUCKY });
+  check('a throwing announcement does not fail the delete', announceResult.ok === true, JSON.stringify(announceResult));
+  check('the data directory is still removed', !existsSync(unroulyDir));
+  check(
+    'the step log records the failed announcement',
+    Array.isArray(announceResult.steps) && announceResult.steps.some((s) => String(s).indexOf('announcement failed') !== -1),
+    JSON.stringify(announceResult.steps),
+  );
+
   // --- the exact orphan rule -------------------------------------------------
   // A child is an orphan ONLY when its parent session is gone. A parent that
   // still exists — even one whose log cannot be parsed — keeps its children out

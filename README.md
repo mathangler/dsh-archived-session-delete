@@ -187,15 +187,24 @@ waits for `connection`.
   so neither can keep a pointer to a session that no longer exists. A runtime
   with no pin set reads as "nothing is pinned" rather than throwing, which is
   how one package covers `0.1.7` and earlier without a version check.
-- **This package owns the `archived-sessions` section id.** On DSH `0.1.7` no
-  shipped package provides that page, so the section is this package's alone;
-  the platform still maps that id to the archive nav icon in the Settings shell,
-  which is why the id is kept rather than invented. On `0.1.6` the shipped
-  Archived-sessions page did register it, so this package registers at
-  `priority: -1` (the platform's endorsed way to shadow a cell) and carries a
-  small dedup that retires a second nav row for the same label. Both are
-  retained: harmless on `0.1.7`, and they keep the delete action mounted if a
-  future release restores a shipped page for this id.
+- **This package owns the `archived-sessions` section id.** No shipped package
+  has registered that page since `0.1.7` (DSH `0.3.0` retired the archived view
+  in favour of the sidebar's archive filter), so the section is this package's
+  alone; the platform still maps that id to the archive nav icon in the Settings
+  shell, which is why the id is kept rather than invented. The `priority: -1`
+  registration is retained as cheap insurance in case a future release restores
+  a shipped page for the same id. The old nav-row dedup — a zero-width marker
+  plus a body-wide MutationObserver that had to run on every DOM mutation until
+  the row was found — was removed in 0.3.5: with no sibling page there was
+  nothing to retire, and the observer cost a full-document query on every
+  mutation while Settings had not been opened yet.
+- **Lineage reads are pooled.** One header per session means a readdir plus a
+  small streamed (zstd) read, and both the orphan scan and `inspect` need all of
+  them. They now run in a bounded worker pool (`SCAN_CONCURRENCY`), and the scan
+  runs the sizing pass and the lineage read together; measured on 131 sessions
+  this cut `inspect` from ~210 ms to ~55 ms and `orphans()` from ~255 ms to
+  ~70 ms. The parent→child index is built once per lineage read instead of once
+  per `descendantsOf` call.
 - **Transport.** One RPC channel (`/archived-session-delete`) registered with
   `connection.rpc.handle`, the same seam the shipped Timeline plugin uses. The
   platform's Connection service owns the mount, the Host/Origin authority check,

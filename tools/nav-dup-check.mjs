@@ -7,11 +7,14 @@
  * which then hit the ICON seat and wrote the label into it, so one row read
  * "已归档会话已归档会话".
  *
+ * The zero-width marker and the row-retiring MutationObserver were removed once
+ * DSH 0.3.0 stopped shipping an archived-sessions section, so the surviving
+ * guarantees are the rendered ones: one row, one label, an untouched icon seat.
+ *
  * Assertions:
  *   1. exactly ONE nav cell carries the label;
  *   2. that cell's text contains the label exactly once (not doubled);
  *   3. the icon seat still holds an <svg>, i.e. was not replaced by text;
- *   4. the cell is the plugin's own (data-asdel-nav="1").
  *
  * Read-only. Launches its own throwaway Chrome profile and kills only that
  * process, so a browser the user already has open is untouched.
@@ -151,7 +154,6 @@ const report = await evaluate(`(() => {
     return {
       text,
       occurrences,
-      marked: cell.getAttribute('data-asdel-nav') === '1',
       iconHasSvg: icon ? icon.querySelectorAll('svg').length > 0 : false,
       iconText: icon ? norm(icon.textContent).trim() : null,
       labelText,
@@ -169,7 +171,6 @@ if (rows.length >= 1) {
   const row = rows[0];
   check('the label appears exactly once in the row', row.occurrences === 1, JSON.stringify(row.text));
   check('the icon seat holds an svg, not the label text', row.iconHasSvg === true, JSON.stringify({ iconText: row.iconText }));
-  check('the cell carries the plugin marker', row.marked === true);
   check('no zero-width marker is left in the rendered label', row.text.indexOf('\u200b') === -1);
 }
 

@@ -148,13 +148,14 @@ node tools/boot-check.mjs "http://127.0.0.1:3150/?token=<TOKEN>" "<chrome.exe>"
 ## `nav-check.mjs` — real browser, nav verification
 
 Opens Settings and reports the boot verdict plus every nav row carrying the
-Archived-sessions label: how many there are, their text (a zero-width space is
-shown as `<ZWSP>`), and whether this package's dedup marker landed.
+Archived-sessions label: how many there are and their text.
 
 Use it after a DSH upgrade, or whenever the nav could regress. The expected
 result is **one** row reading `已归档会话` / `Archived sessions` with no `<ZWSP>`
-left and `hasMarker: true`. On DSH `0.1.7` the shipped page is gone, so a second
-row would mean a duplicate arrived from somewhere else.
+left. On DSH `0.1.7` the shipped page is gone, so a second row would mean a
+duplicate arrived from somewhere else. (The old zero-width marker and
+`data-asdel-nav` attribute were removed in 0.3.5 together with the client-side
+observer that consumed them.)
 
 ```bash
 node tools/nav-check.mjs "http://127.0.0.1:3200/?token=<TOKEN>" "<chrome.exe>"
@@ -175,8 +176,8 @@ node tools/nav-dup-check.mjs "http://127.0.0.1:3200/?token=<TOKEN>" "<chrome.exe
 ```
 
 Asserts: exactly one archived-sessions nav cell; the label occurs exactly once
-in its text; the icon seat still holds an `<svg>`; the cell carries
-`data-asdel-nav="1"`; no zero-width marker is left in the rendered label.
+in its text; the icon seat still holds an `<svg>`; no zero-width marker is left
+in the rendered label.
 
 Verified to be discriminating — on the pre-fix `lib/client.js` it reports
 `text="已归档会话已归档会话" occurrences=2 iconSvg=false` and fails two checks.

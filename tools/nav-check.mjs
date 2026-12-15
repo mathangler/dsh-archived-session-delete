@@ -2,7 +2,9 @@
  * Check the Settings nav on a running Harness: boot verdict + nav rows.
  *
  * Reports whether the boot banner is absent and how many nav rows carry the
- * Archived-sessions label, plus whether this package's dedup marker landed.
+ * Archived-sessions label. DSH 0.3.0 ships no archived-sessions section of its
+ * own, so this plugin's page is the only one and there is no marker to check
+ * (the old shadowing marker was removed with the shipped page).
  * Uses its own throwaway Chrome profile and never touches a user's browser.
  */
 import { spawn } from 'node:child_process';
@@ -144,7 +146,6 @@ const result = await send(
         navRowCount: rows.length,
         navRows: rows.map(b => ({
           text: (b.textContent || '').replace(/\\u200b/g, '<ZWSP>'),
-          hasMarker: b.hasAttribute('data-asdel-nav'),
           ariaCurrent: b.getAttribute('aria-current'),
         })),
       }, null, 2);
