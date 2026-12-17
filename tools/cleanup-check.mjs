@@ -295,6 +295,31 @@ check('all categories were rescanned to empty', result.summaries.every((s) => s.
 check('deleted fixture files are gone', !existsSync(spillFile) && !existsSync(objectPath) && !existsSync(stagingOld) && !existsSync(pcOld));
 check('fresh objects inside the grace period survive', existsSync(freshPath) && existsSync(stagingFresh));
 
+// 3b. Result notice: close button plus auto-dismiss for success.
+const closeControl = JSON.parse(await evaluate(`(() => {
+  const close = document.querySelector('.asdel-clean-result .asdel-notice-close');
+  return JSON.stringify({ exists: close !== null, label: close ? close.getAttribute('aria-label') : null, text: close ? close.textContent.trim() : null });
+})()`));
+check('the cleanup result has a close button', closeControl.exists === true && closeControl.label === '关闭提示' && closeControl.text === '×', JSON.stringify(closeControl));
+await evaluate(`document.querySelector('.asdel-clean-result .asdel-notice-close').click()`);
+await settle(150);
+check('clicking the close button dismisses the result immediately', await evaluate(`document.querySelector('.asdel-clean-result') === null`));
+
+// A second success run (one staging file) proves the timer auto-dismisses.
+writeAt(stagingOld, 'old staging again', true);
+await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="staging"] .asdel-clean-scan').click()`);
+await waitFor(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="staging"]'); const s = card && card.querySelector('.asdel-clean-summary'); const b = card && card.querySelector('.asdel-clean-scan'); return s && /发现 1 项/.test(s.textContent) && b && /^(重新扫描|Scan again)$/.test(b.textContent.trim()); })()`, 10000, 'second staging scan');
+await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="staging"] input[type="checkbox"]').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '删除所选（1 类）'; })()`, 2000, 'one selected category');
+await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '确认删除所选'; })()`, 2000, 'second confirmation');
+await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
+await waitFor(`(() => { const box = document.querySelector('.asdel-clean-result'); return box !== null && /已删除 1 项/.test(box.querySelector('.asdel-clean-result-text').textContent); })()`, 15000, 'second cleanup result');
+const secondText = await evaluate(`document.querySelector('.asdel-clean-result .asdel-clean-result-text').textContent`);
+check('the second cleanup reports one deleted item', /已删除 1 项/.test(secondText) && !existsSync(stagingOld), String(secondText));
+await settle(3600);
+check('a successful cleanup result auto-dismisses after a few seconds', await evaluate(`document.querySelector('.asdel-clean-result') === null`));
+
 // 4. Back to Sessions: the original section is still intact.
 await evaluate(`(() => { const tabs = [...document.querySelectorAll('.asdel-page .asdel-tab')]; tabs[0].click(); })()`);
 await settle(400);

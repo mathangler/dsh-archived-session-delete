@@ -148,6 +148,9 @@ reserved line above fixed-width danger and cancel slots, so the button's positio
 and size do not change from **Delete selected** to **Delete selected** confirmation
 or after cancelling and re-arming. The result notice is rendered after the footer
 and sticks to the bottom, so its appearance never pushes cards or buttons.
+A successful cleanup result dismisses itself after about three seconds and always
+offers a close button; failure or partial-failure notices persist until dismissed
+or superseded, matching the Sessions cleanup notice behaviour.
 
 | Category | Candidate rule | Notes |
 |---|---|---|

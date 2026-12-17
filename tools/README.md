@@ -57,9 +57,10 @@ expanded details, selecting all categories, the confirmation step, Delete,
 automatic re-scan, result summary, deletion of the fixtures, and preservation of
 fresh within-grace objects. It also asserts the footer danger button keeps the
 exact same rectangle across arming, cancelling and re-arming, and that the result
-notice is rendered after the footer. It checks that the Sessions view is untouched
-and that Settings renders the same switch. Finally it removes any fixture the
-check left behind.
+notice is rendered after the footer. It verifies the result's close button, then
+runs a second cleanup to prove a successful notice auto-dismisses after a few
+seconds. It checks that the Sessions view is untouched and that Settings renders
+the same switch. Finally it removes any fixture the check left behind.
 
 ```bash
 node tools/cleanup-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" "<dshHome>" "<spillRoot>"
