@@ -21,7 +21,7 @@
  *
  * Exits 0 when every assertion holds, 1 otherwise.
  */
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, inject, CHANNEL } from '../lib/index.js';
@@ -153,6 +153,28 @@ try {
 
   const badId = await call('inspect', { sessionId: '../../etc' });
   check('a malformed id rides the success envelope as a business failure', badId.ok === true && badId.value.ok === false, JSON.stringify(badId));
+
+  console.log('\nfile cleanup endpoints');
+  const staged = join(home, 'attachments', 'v1', 'tmp', 'old-upload');
+  mkdirSync(join(home, 'attachments', 'v1', 'tmp'), { recursive: true });
+  writeFileSync(staged, 'old');
+  const oldTime = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  utimesSync(staged, oldTime, oldTime);
+  const cleanupPreview = await call('cleanupScan', { category: 'staging' });
+  check('cleanupScan answers through the channel', cleanupPreview.ok === true && cleanupPreview.value.ok === true, JSON.stringify(cleanupPreview));
+  check(
+    'cleanupScan previews the expired staging file',
+    cleanupPreview.ok === true && cleanupPreview.value.count === 1 && cleanupPreview.value.items[0].name === 'old-upload',
+    JSON.stringify(cleanupPreview),
+  );
+  check('the cleanup preview leaves the file in place', existsSync(staged));
+  const cleanupDelete = await call('cleanupDelete', { categories: ['staging'] });
+  check('cleanupDelete answers ok and removes the file', cleanupDelete.ok === true && cleanupDelete.value.ok === true && !existsSync(staged), JSON.stringify(cleanupDelete));
+  check('cleanupDelete reports deleted count and bytes', cleanupDelete.ok === true && cleanupDelete.value.deleted === 1 && cleanupDelete.value.bytes === 3, JSON.stringify(cleanupDelete));
+  const badCleanup = await call('cleanupScan', { category: 'not-a-category' });
+  check('an unknown cleanup category is a business failure', badCleanup.ok === true && badCleanup.value.ok === false, JSON.stringify(badCleanup));
+  const remoteCleanup = await call('cleanupDelete', { categories: ['staging'] }, { peer: REMOTE });
+  check('a non-owner peer cannot run file cleanup', remoteCleanup.ok === false && remoteCleanup.error.code === 'archived-session-delete/forbidden', JSON.stringify(remoteCleanup));
 
   console.log('\norphans');
   const orphans = await call('orphans', {});

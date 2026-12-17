@@ -3,8 +3,10 @@
 English | [中文](README.zh.md)
 
 A [DeepSeek Harness](https://github.com/deepseek-ai) plugin for the web Settings
-dialog: the **Archived sessions** page gains a permanent **Delete** action per
-row, and **orphan sessions** can be scanned and deleted too.
+dialog and sidebar: the **Archived sessions** page gains a permanent **Delete**
+action per row, can scan and delete **orphan sessions**, and adds a separate
+**File cleanup** view for unowned temporary files, orphan projection-cache records,
+unreferenced attachments and expired attachment staging files.
 
 DSH otherwise has no session delete — archiving only hides a session, and the
 GUI's only "Delete" removes a *workspace registration* while keeping every
@@ -14,13 +16,13 @@ session log.
 
 ## Requirements
 
-- DSH `0.2.2-rc.3` (also verified on `0.2.1-rc.2` and `0.1.7-alpha.1`)
+- DSH `0.3.0-rc.3` (also verified on `0.3.0-rc.2`, `0.2.2-rc.3` and earlier)
 - Node.js `>=20`
 - The `web` profile (this plugin ships a browser half)
 - **Windows, macOS or Linux** — no PowerShell/`pwsh` and no POSIX shell is
   required (see [Platform support](#platform-support))
 
-Verified on DSH `0.2.2-rc.3`, pnpm `12.4.1`.
+Verified on DSH `0.3.0-rc.3`, pnpm `12.4.1`.
 
 ## Install
 
@@ -127,6 +129,43 @@ session it was forked from.
 If lineage cannot be read at all, the scan **refuses** and says so rather than
 guessing — an unknown parentage must never degrade into "everything is a root"
 on a destructive list.
+
+### File cleanup (independent of session deletion)
+
+The top switch offers **Sessions / File cleanup** and is shared by the Settings
+section and the sidebar page; Sessions remains the default. **Deleting a session
+is unchanged in both behaviour and UI.** Cleaning leftovers happens only in this
+explicit flow and never automatically as part of a session delete.
+
+File cleanup has four category cards. Each must be scanned independently to show
+its count, total size and expandable details; tick the categories to clean, press
+**Delete selected** and confirm. The host **recomputes every candidate at delete
+time** rather than trusting the preview, rescans automatically afterwards and
+keeps a result summary; failed items remain listed with a reason.
+
+| Category | Candidate rule | Notes |
+|---|---|---|
+| Orphan spill files | `<os.tmpdir()>/dsh-spill-*/session-<first 12 hex of sha256(session id)>/` matches no existing session directory or live session | Also scans a root configured on the live spill service; never removes the spill root itself; no age threshold |
+| Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts the in-memory record through `storageDomain` before removing files; surviving sessions are untouched |
+| Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable; references and the 24-hour condition are re-checked at delete time |
+| Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file |
+
+Scanning unreferenced attachments decompresses and validates every surviving session log,
+so it can take several seconds on a large history. The running-agent check and readable
+live-session state cover only the current DSH host process; do not run attachment cleanup
+while several hosts share the same DSH home.
+
+**Not included:** the derived request-image cache `cache/attachments/request-images/`
+(recorded in [TODO.md](TODO.md) for later evaluation), `dsh-subprocess-*` logs,
+Office Kit outputs, other plugins' state and files in session working directories.
+Orphan session directories remain handled by the Orphan sessions scan on the
+Sessions tab.
+
+**Cross-platform:** cleanup uses only Node's `node:path`, `node:os.tmpdir()` and
+`node:fs/promises` — no PowerShell, bash or platform command. Default spill roots
+are discovered under the OS temp directory, with a configured root also supported.
+Windows read-only attributes/busy files and POSIX permission failures are reported
+as failed items without blocking other candidates.
 
 ## Platform support
 

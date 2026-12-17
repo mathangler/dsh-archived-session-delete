@@ -26,7 +26,10 @@ import {
   readdirSync,
   chmodSync,
   symlinkSync,
+  utimesSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { zstdCompressSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -628,6 +631,253 @@ try {
     check('the file the symlink pointed at survives', existsSync(outsideFile));
   }
   rmSync(outside, { recursive: true, force: true });
+
+  // --- file cleanup (independent of session deletion) -----------------------
+  console.log('\nfile cleanup');
+  const cleanupHome = mkdtempSync(join(tmpdir(), 'asdel-cleanup-'));
+  const cleanupTmp = mkdtempSync(join(tmpdir(), 'asdel-cleanup-tmp-'));
+  try {
+    const OLD = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const digestOf = (text) => createHash('sha256').update(text).digest('hex');
+    const spillHashOf = (id) => createHash('sha256').update(id).digest('hex').slice(0, 12);
+    const writeAt = (path, data, old) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, data);
+      if (old) utimesSync(path, OLD, OLD);
+    };
+    const KEEP = 'session-10101010-1010-4010-8010-101010101010';
+    const DEAD = 'session-20202020-2020-4020-8020-202020202020';
+    const LIVE_ONLY = 'session-30303030-3030-4030-8030-303030303030';
+    const keepDigest = digestOf('keep-image');
+    const liveDigest = digestOf('live-image');
+    const orphanDigest = digestOf('orphan-image');
+    const freshDigest = digestOf('fresh-image');
+    const fileDigest = digestOf('orphan-file');
+    const v1 = join(cleanupHome, 'attachments', 'v1');
+
+    // A compressed surviving log references keepDigest.
+    const keepDir = join(cleanupHome, 'sessions', PROJECT, KEEP);
+    mkdirSync(keepDir, { recursive: true });
+    const keepLog = headerLine(KEEP, {})
+      + JSON.stringify({ data: { message: { content: [{ type: 'image', attachment: { attachmentId: 'sha256:' + keepDigest } }] } } }) + '\n';
+    writeFileSync(join(keepDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(keepLog)));
+    // Live session state references liveDigest even though no log mentions it.
+    const liveSession = {
+      id: LIVE_ONLY,
+      snapshotEvents: () => [{ data: { attachment: { attachmentId: 'sha256:' + liveDigest } } }],
+    };
+    const cleanupSessions = {
+      list: () => [liveSession],
+      store: new Map([[LIVE_ONLY, { id: LIVE_ONLY, session: liveSession }]]),
+    };
+    const cleanupDomainRecords = new Map([[DEAD, { checkpoint: 'seed' }]]);
+    const cleanupDomain = fakeStorageDomain(cleanupDomainRecords);
+    // Assets: referenced old, unreferenced old, unreferenced fresh, file pair.
+    const keepObject = join(v1, 'objects', keepDigest.slice(0, 2), keepDigest);
+    const liveObject = join(v1, 'objects', liveDigest.slice(0, 2), liveDigest);
+    const orphanObject = join(v1, 'objects', orphanDigest.slice(0, 2), orphanDigest);
+    const freshObject = join(v1, 'objects', freshDigest.slice(0, 2), freshDigest);
+    const fileObject = join(v1, 'file-objects', fileDigest.slice(0, 2), fileDigest);
+    const fileAlias = join(v1, 'files', fileDigest.slice(0, 2), fileDigest, 'report.txt');
+    writeAt(keepObject, 'keep-image', true);
+    writeAt(liveObject, 'live-image', true);
+    writeAt(orphanObject, 'orphan-image', true);
+    writeAt(freshObject, 'fresh-image', false);
+    writeAt(fileObject, 'file-content', true);
+    writeAt(fileAlias, 'file-content', true);
+    const stageOld = join(v1, 'tmp', 'old-upload');
+    const stageFresh = join(v1, 'tmp', 'fresh-upload');
+    writeAt(stageOld, 'old-tmp', true);
+    writeAt(stageFresh, 'new-tmp', false);
+    // Projection cache records: surviving and live ids stay; dead id is residue.
+    const pcRoot = join(cleanupHome, 'storages', 'session_projcache', 'sessions');
+    writeAt(join(pcRoot, KEEP + '.json'), '{}', true);
+    writeAt(join(pcRoot, LIVE_ONLY + '.json'), '{}', true);
+    writeAt(join(pcRoot, DEAD + '.json'), '{}', true);
+    writeAt(join(pcRoot, DEAD + '.json.tmp'), '{}', true);
+    // Spill roots: the same deleted id in two prior processes plus a configured root.
+    const spillA = join(cleanupTmp, 'dsh-spill-AAAAAA');
+    const spillB = join(cleanupTmp, 'dsh-spill-BBBBBB');
+    const configuredSpill = join(cleanupTmp, 'custom-spill-root');
+    const unrelatedRoot = join(cleanupTmp, 'other-root');
+    writeAt(join(spillA, 'session-' + spillHashOf(KEEP), 'keep.txt'), 'keep-spill', true);
+    writeAt(join(spillA, 'session-' + spillHashOf(LIVE_ONLY), 'live.txt'), 'live-spill', true);
+    writeAt(join(spillA, 'session-' + spillHashOf(DEAD), 'dead-A'), 'dead-A', true);
+    writeAt(join(spillB, 'session-' + spillHashOf(DEAD), 'dead-B'), 'dead-BB', true);
+    writeAt(join(configuredSpill, 'session-' + spillHashOf(DEAD), 'dead-C'), 'dead-CCC', true);
+    writeAt(join(unrelatedRoot, 'session-' + spillHashOf(DEAD), 'keep.txt'), 'not-ours', true);
+
+    const cleanupGet = (name) => {
+      if (name === 'sessions') return cleanupSessions;
+      if (name === 'agents') return { list: () => [{ id: 'idle', status: 'idle' }] };
+      if (name === 'storageDomain') return cleanupDomain;
+      if (name === 'spillStore') return { root: configuredSpill };
+      return undefined;
+    };
+    const cleanupHandlers = createHandlers(
+      { get: cleanupGet },
+      { dshHome: cleanupHome, tmpdir: cleanupTmp },
+    );
+
+    const spillScan = await cleanupHandlers.cleanupScan({ category: 'spill' });
+    check('spill scan succeeds', spillScan.ok === true, JSON.stringify(spillScan));
+    check('spill scan finds the deleted session in every spill root', spillScan.count === 3, JSON.stringify(spillScan.items));
+    check(
+      'spill scan keeps directories of existing disk and live sessions',
+      spillScan.items.every((item) => item.name === 'session-' + spillHashOf(DEAD)),
+      JSON.stringify(spillScan.items),
+    );
+    check('spill scan ignores unrelated temp roots', spillScan.items.every((item) => item.rootName !== 'other-root'), JSON.stringify(spillScan.items));
+    check(
+      'spill preview does not expose an absolute host path',
+      spillScan.items.every((item) => item.root === undefined && item.key.indexOf(cleanupTmp) === -1),
+      JSON.stringify(spillScan.items[0]),
+    );
+
+    const pcScan = await cleanupHandlers.cleanupScan({ category: 'projcache' });
+    check('projection-cache scan finds only the dead id', pcScan.ok === true && pcScan.count === 1 && pcScan.items[0].id === DEAD, JSON.stringify(pcScan));
+    check('projection-cache preview does not expose paths', pcScan.items[0].paths === undefined, JSON.stringify(pcScan.items[0]));
+
+    const attScan = await cleanupHandlers.cleanupScan({ category: 'attachments' });
+    check('attachment scan succeeds', attScan.ok === true, JSON.stringify(attScan));
+    const attKeys = attScan.items.map((item) => item.key).sort();
+    check(
+      'attachment scan returns only unreferenced objects older than the grace period',
+      attKeys.length === 2 && attKeys.indexOf(orphanDigest) !== -1 && attKeys.indexOf(fileDigest) !== -1,
+      JSON.stringify(attKeys),
+    );
+    check('attachment scan spares log-referenced and live-referenced objects', attKeys.indexOf(keepDigest) === -1 && attKeys.indexOf(liveDigest) === -1);
+    check('attachment scan spares unreferenced objects younger than 24 hours', attKeys.indexOf(freshDigest) === -1);
+    const fileItem = attScan.items.find((item) => item.key === fileDigest);
+    check('file attachments group file-objects and files aliases into one candidate', fileItem !== undefined && fileItem.files === 2, JSON.stringify(fileItem));
+
+    const stageScan = await cleanupHandlers.cleanupScan({ category: 'staging' });
+    check('staging scan returns only the expired leftover', stageScan.ok === true && stageScan.count === 1 && stageScan.items[0].name === 'old-upload', JSON.stringify(stageScan));
+
+    const busyHandlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'agents') return { list: () => [{ id: KEEP, status: 'running' }] };
+          return cleanupGet(name);
+        },
+      },
+      { dshHome: cleanupHome, tmpdir: cleanupTmp },
+    );
+    const blockedScan = await busyHandlers.cleanupScan({ category: 'attachments' });
+    check(
+      'a running agent blocks attachment scanning with a data reason',
+      blockedScan.ok === true && blockedScan.blocked === 'active-agents' && blockedScan.running === 1 && blockedScan.count === 0,
+      JSON.stringify(blockedScan),
+    );
+    const blockedDelete = await busyHandlers.cleanupDelete({ categories: ['attachments'] });
+    check('a running agent blocks attachment deletion', blockedDelete.ok === false && blockedDelete.blocked === 'active-agents', JSON.stringify(blockedDelete));
+    check('blocked attachment deletion leaves every object in place', existsSync(orphanObject) && existsSync(fileAlias) && existsSync(fileObject));
+    const busySpillScan = await busyHandlers.cleanupScan({ category: 'spill' });
+    check('the running-agent gate does not block the spill category', busySpillScan.ok === true && busySpillScan.count === 3, JSON.stringify(busySpillScan));
+
+    check('invalid scan category is refused as data', (await cleanupHandlers.cleanupScan({ category: 'nope' })).ok === false);
+    check('empty cleanup selection is refused', (await cleanupHandlers.cleanupDelete({ categories: [] })).ok === false);
+    check('unknown cleanup category is refused', (await cleanupHandlers.cleanupDelete({ categories: ['nope'] })).ok === false);
+
+    const cleaned = await cleanupHandlers.cleanupDelete({ categories: ['spill', 'projcache', 'attachments', 'staging'] });
+    check('combined cleanup succeeds', cleaned.ok === true && cleaned.failed === 0, JSON.stringify(cleaned));
+    check('combined cleanup reports deleted count and bytes', cleaned.deleted === 7 && cleaned.bytes > 0, JSON.stringify(cleaned));
+    check(
+      'each category reports its own deleted count',
+      cleaned.results.spill.deleted === 3 && cleaned.results.projcache.deleted === 1
+        && cleaned.results.attachments.deleted === 2 && cleaned.results.staging.deleted === 1,
+      JSON.stringify(cleaned.results),
+    );
+    check('dead spill directories are gone from every root', !existsSync(join(spillA, 'session-' + spillHashOf(DEAD))) && !existsSync(join(spillB, 'session-' + spillHashOf(DEAD))) && !existsSync(join(configuredSpill, 'session-' + spillHashOf(DEAD))));
+    check('surviving session spill directories stay', existsSync(join(spillA, 'session-' + spillHashOf(KEEP), 'keep.txt')) && existsSync(join(spillA, 'session-' + spillHashOf(LIVE_ONLY), 'live.txt')));
+    check('spill root directories themselves stay', existsSync(spillA) && existsSync(spillB) && existsSync(configuredSpill));
+    check('an unrelated temp root is never touched', existsSync(join(unrelatedRoot, 'session-' + spillHashOf(DEAD), 'keep.txt')));
+    check('dead projection-cache records are gone and surviving ones stay', !existsSync(join(pcRoot, DEAD + '.json')) && !existsSync(join(pcRoot, DEAD + '.json.tmp')) && existsSync(join(pcRoot, KEEP + '.json')) && existsSync(join(pcRoot, LIVE_ONLY + '.json')));
+    check('the dead projection record is evicted through the live domain', cleanupDomainRecords.has(DEAD) === false);
+    check('unreferenced old attachment objects and aliases are gone', !existsSync(orphanObject) && !existsSync(fileObject) && !existsSync(fileAlias));
+    check('referenced, live-referenced and fresh objects stay', existsSync(keepObject) && existsSync(liveObject) && existsSync(freshObject));
+    check('expired staging file is gone and fresh staging stays', !existsSync(stageOld) && existsSync(stageFresh));
+    for (const category of ['spill', 'projcache', 'attachments', 'staging']) {
+      const again = await cleanupHandlers.cleanupScan({ category: category });
+      check('second scan is clean for ' + category, again.ok === true && again.count === 0, JSON.stringify(again));
+    }
+
+    // --- fail-closed: an unreadable log blocks attachment cleanup -----------
+    console.log('\nfile cleanup (fail closed)');
+    const brokenHome = mkdtempSync(join(tmpdir(), 'asdel-cleanup-broken-'));
+    try {
+      const BROKEN = 'session-40404040-4040-4040-8040-404040404040';
+      const bDir = join(brokenHome, 'sessions', PROJECT, BROKEN);
+      mkdirSync(bDir, { recursive: true });
+      writeFileSync(join(bDir, 'session.v4.jsonl.zstd'), Buffer.from('this is not a zstd frame'));
+      const bDigest = digestOf('should-survive-broken-log');
+      const bPath = join(brokenHome, 'attachments', 'v1', 'objects', bDigest.slice(0, 2), bDigest);
+      writeAt(bPath, 'orphan', true);
+      const brokenHandlers = createHandlers({ get: () => undefined }, { dshHome: brokenHome, tmpdir: cleanupTmp });
+      const brokenScan = await brokenHandlers.cleanupScan({ category: 'attachments' });
+      check('an unreadable compressed log refuses attachment scanning', brokenScan.ok === false && brokenScan.items === undefined, JSON.stringify(brokenScan));
+      check('the refusal explains the unreadable log', typeof brokenScan.error === 'string' && brokenScan.error.length > 0, JSON.stringify(brokenScan));
+      const brokenDelete = await brokenHandlers.cleanupDelete({ categories: ['attachments'] });
+      check('attachment deletion refuses as well', brokenDelete.ok === false, JSON.stringify(brokenDelete));
+      check('the object survives the refused cleanup', existsSync(bPath));
+    } finally {
+      rmSync(brokenHome, { recursive: true, force: true });
+    }
+
+    // --- delete re-checks references immediately before removing ------------
+    console.log('\nfile cleanup (reference re-check)');
+    const recheckHome = mkdtempSync(join(tmpdir(), 'asdel-cleanup-recheck-'));
+    try {
+      const HOLD = 'session-50505050-5050-4050-8050-505050505050';
+      const LATE = 'session-60606060-6060-4060-8060-606060606060';
+      const hDir = join(recheckHome, 'sessions', PROJECT, HOLD);
+      mkdirSync(hDir, { recursive: true });
+      writeFileSync(
+        join(hDir, 'session.v4.jsonl'),
+        headerLine(HOLD, {}) + JSON.stringify({ type: 'session/noop', data: {} }) + '\n',
+      );
+      const rDigest = digestOf('becomes-referenced');
+      const rPath = join(recheckHome, 'attachments', 'v1', 'objects', rDigest.slice(0, 2), rDigest);
+      writeAt(rPath, 'content', true);
+      const recheckHandlers = createHandlers({ get: () => undefined }, { dshHome: recheckHome, tmpdir: cleanupTmp });
+      const preview = await recheckHandlers.cleanupScan({ category: 'attachments' });
+      check('the object is a candidate at scan time', preview.ok === true && preview.count === 1 && preview.items[0].key === rDigest, JSON.stringify(preview));
+      // A surviving session starts referencing it after the preview.
+      const lateDir = join(recheckHome, 'sessions', PROJECT, LATE);
+      mkdirSync(lateDir, { recursive: true });
+      writeFileSync(
+        join(lateDir, 'session.v4.jsonl'),
+        headerLine(LATE, {}) + JSON.stringify({ data: { attachment: { attachmentId: 'sha256:' + rDigest } } }) + '\n',
+      );
+      const recheck = await recheckHandlers.cleanupDelete({ categories: ['attachments'] });
+      check('delete succeeds without touching the newly referenced object', recheck.ok === true && recheck.deleted === 0, JSON.stringify(recheck));
+      check('the newly referenced object survives', existsSync(rPath));
+    } finally {
+      rmSync(recheckHome, { recursive: true, force: true });
+    }
+
+    // --- readable but unparseable JSONL also fails closed --------------------
+    console.log('\nfile cleanup (invalid JSON log)');
+    const badJsonHome = mkdtempSync(join(tmpdir(), 'asdel-cleanup-badjson-'));
+    try {
+      const BADJSON = 'session-70707070-7070-4070-8070-707070707070';
+      const jDir = join(badJsonHome, 'sessions', PROJECT, BADJSON);
+      mkdirSync(jDir, { recursive: true });
+      writeFileSync(join(jDir, 'session.v4.jsonl'), headerLine(BADJSON, {}) + 'this is not json\n');
+      const jDigest = digestOf('should-survive-bad-json-log');
+      const jPath = join(badJsonHome, 'attachments', 'v1', 'objects', jDigest.slice(0, 2), jDigest);
+      writeAt(jPath, 'orphan', true);
+      const badJsonHandlers = createHandlers({ get: () => undefined }, { dshHome: badJsonHome, tmpdir: cleanupTmp });
+      const badJsonScan = await badJsonHandlers.cleanupScan({ category: 'attachments' });
+      check('an unparseable JSONL log refuses attachment scanning', badJsonScan.ok === false && /invalid JSON|no JSON/.test(String(badJsonScan.error)), JSON.stringify(badJsonScan));
+      check('the object survives the unparseable-log refusal', existsSync(jPath));
+    } finally {
+      rmSync(badJsonHome, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(cleanupHome, { recursive: true, force: true });
+    rmSync(cleanupTmp, { recursive: true, force: true });
+  }
 } finally {
   rmSync(home, { recursive: true, force: true });
 }

@@ -15,8 +15,13 @@ hardcode a machine path.
 Runs the real `createHandlers()` from `lib/host-core.js` against a synthetic DSH
 home in the OS temp directory, covering `inspect`, `orphans` and `delete`, plus
 the containment rules (removals stay inside the DSH home; a symlinked session
-directory is unlinked, never its target). It also asserts that no PowerShell
-transport has crept back into the module.
+directory is unlinked, never its target). It also drives all four `cleanupScan` /
+`cleanupDelete` categories with injected DSH home and temp roots: orphan spill
+directories (including a configured spill root), orphan projection records,
+unreferenced attachments (log + live references, 24-hour grace, running-agent
+block, alias grouping, re-check at delete time) and expired staging files, plus
+fail-closed behaviour for unreadable logs. It asserts that no PowerShell transport
+has crept back into the module.
 
 ```bash
 node tools/host-core-check.mjs
@@ -41,6 +46,24 @@ including the subagent cascade. It also asserts that the plugin no longer inject
 ```bash
 node tools/route-check.mjs
 ```
+
+## `cleanup-check.mjs` — real browser, throwaway Harness only
+
+Plants one old candidate in each cleanup category under an isolated DSH home and
+spill root, opens the plugin's sidebar page, and drives the real cleanup view:
+the shared Sessions / File cleanup switch, each category's Scan preview and
+expanded details, selecting all categories, the confirmation step, Delete,
+automatic re-scan, result summary, deletion of the fixtures, and preservation of
+fresh within-grace objects. It also checks that the Sessions view is untouched
+and that Settings renders the same switch. Finally it removes any fixture the
+Check left behind.
+
+```bash
+node tools/cleanup-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" "<dshHome>" "<spillRoot>"
+```
+
+**Only run it against a throwaway DSH home and a host whose `TEMP`/`TMP` points at
+`spillRoot`** — it writes fixtures and permanently deletes what it scans.
 
 ## `position-check.mjs` — no browser, no arguments
 
