@@ -128,7 +128,11 @@ session it was forked from.
 
 If lineage cannot be read at all, the scan **refuses** and says so rather than
 guessing — an unknown parentage must never degrade into "everything is a root"
-on a destructive list.
+on a destructive list. The same principle applies per session: a child whose
+log/header is unreadable is withheld (counted in `withheld`) rather than
+promoted to a root orphan. Custom session ids are decoded from DSH's on-disk
+`~XXXX` segment encoding (for example `team:alpha` lives in `team~003Aalpha`);
+unknown directory names make destructive cleanup fail closed.
 
 ### File cleanup (independent of session deletion)
 
@@ -141,7 +145,11 @@ File cleanup has four category cards. Each must be scanned independently to show
 its count, total size and expandable details; tick the categories to clean, press
 **Delete selected** and confirm. The host **recomputes every candidate at delete
 time** rather than trusting the preview, rescans automatically afterwards and
-keeps a result summary; failed items remain listed with a reason.
+shows a result notice. Successful cleanup notices auto-dismiss after about three
+seconds and always offer a close button; failure or partial-failure notices
+persist until dismissed or superseded, matching the Sessions notice behaviour.
+The timer pauses while the notice is hovered or focused. Failed items remain
+listed with a reason.
 
 The footer uses a fixed layout: the confirmation message occupies a permanently
 reserved line above fixed-width danger and cancel slots, so the button's position
@@ -154,9 +162,9 @@ or superseded, matching the Sessions cleanup notice behaviour.
 
 | Category | Candidate rule | Notes |
 |---|---|---|
-| Orphan spill files | `<os.tmpdir()>/dsh-spill-*/session-<first 12 hex of sha256(session id)>/` matches no existing session directory or live session | Also scans a root configured on the live spill service; never removes the spill root itself; no age threshold |
+| Orphan spill files | `session-<first 12 hex of sha256(session id)>/` under the **current live `spillStore` root only**, and matching no existing session directory or live session | `dsh-spill-*` roots in the shared OS temp directory carry no home/process ownership marker, so unknown roots are left to DSH's own age sweep instead of risking another DSH home's live spill data; never removes the spill root itself; no age threshold |
 | Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts the in-memory record through `storageDomain` before removing files; surviving sessions are untouched |
-| Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable; references and the 24-hour condition are re-checked at delete time |
+| Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable or contains a newline-free line over 32M characters; references and the 24-hour condition are re-checked at delete time |
 | Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file |
 
 Scanning unreferenced attachments decompresses and validates every uncached surviving
@@ -174,9 +182,9 @@ Office Kit outputs, other plugins' state and files in session working directorie
 Orphan session directories remain handled by the Orphan sessions scan on the
 Sessions tab.
 
-**Cross-platform:** cleanup uses only Node's `node:path`, `node:os.tmpdir()` and
-`node:fs/promises` — no PowerShell, bash or platform command. Default spill roots
-are discovered under the OS temp directory, with a configured root also supported.
+**Cross-platform:** cleanup uses only Node's `node:path`, `node:os` and
+`node:fs/promises` — no PowerShell, bash or platform command. The only spill root
+considered is the one exposed by the current host's live `spillStore` service.
 Windows read-only attributes/busy files and POSIX permission failures are reported
 as failed items without blocking other candidates.
 
@@ -332,7 +340,8 @@ waits for `connection`.
 
 `tools/` holds the verification scripts and is excluded from the published
 package — see [tools/README.md](tools/README.md). From a checkout, `npm run
-check` runs the host-core and HTTP-route suites.
+check` runs the client static/dictionary suite, the host-core suite and the
+RPC-route suite.
 
 Working from a local checkout, install with `file:` instead; it is linked, so
 edits apply without reinstalling. `file:` and `github:` specs replace each

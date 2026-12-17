@@ -6,14 +6,14 @@
 # and before the user's own cordis.patch.yml, so the row below can still be
 # overridden or disabled by id.
 #
-# One row. The host half publishes one JSON route with its own trust-fenced
-# handler, so removing this row removes the route and nothing else about the
-# composition changes.
+# One row. The host half registers one owner-gated RPC channel handler through
+# `connection.rpc.handle` (in a sub-fiber waiting for `connection`), so removing
+# this row removes the handler and nothing else about the composition changes.
 #
-# The row declares no service dependency beyond `webServer` and `connection`:
-# the filesystem work runs in-process on `node:fs`, so there is no `shell`
-# injection and nothing platform-specific to configure on Windows, macOS or
-# Linux.
+# The row only declares `inject = ['webServer']`; the Connection RPC channel is
+# waited for in a nested `ctx.inject(['connection'], ...)` fiber. The filesystem
+# work runs in-process on `node:fs`, so there is no `shell` injection and nothing
+# platform-specific to configure on Windows, macOS or Linux.
 #
 # The browser half needs no row here: the web server loads it from
 # `exports["./client"]` because package.json declares

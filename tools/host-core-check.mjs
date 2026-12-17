@@ -35,6 +35,7 @@ import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { createHandlers } from '../lib/host-core.js';
+import { scanLogFile, scanLogFiles } from '../lib/log-scan.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'lib', 'host-core.js'), 'utf8');
@@ -242,7 +243,13 @@ try {
   check('reports the planted cache record', inspected.cache === 1, JSON.stringify(inspected));
   check('reports the archive flag', inspected.archived === true);
   check('reports the owning workspace title', inspected.owners.join(',') === 'beta');
-  check('rejects a malformed session id', await handlers.inspect({ sessionId: '../etc' }).then(() => false, () => true));
+  const literalId = await handlers.inspect({ sessionId: '../etc' });
+  check(
+    'treats path-like session ids literally without escaping the home',
+    literalId.ok === true && literalId.dirs === 0 && literalId.cache === 0,
+    JSON.stringify(literalId),
+  );
+  check('rejects an empty session id', await handlers.inspect({ sessionId: '' }).then(() => false, () => true));
 
   // --- orphans -------------------------------------------------------------
   console.log('\norphans');
@@ -467,7 +474,8 @@ try {
   // reported as data and must leave the previous behaviour intact.
   console.log('\nlive store forget (guards)');
   const RUNNING = 'session-dddd4444-4444-4444-8444-444444444444';
-  plant(RUNNING, 10);
+  const runningDir = plant(RUNNING, 10);
+  const runningCache = join(home, 'storages', 'session_projcache', 'sessions', RUNNING + '.json');
   const runningStore = fakeSessionStore([RUNNING]);
   const runningHandlers = createHandlers(
     {
@@ -482,9 +490,10 @@ try {
     { dshHome: home, emitRemoved: () => {} },
   );
   const runningDelete = await runningHandlers.delete({ sessionId: RUNNING });
+  check('refuses to delete a RUNNING session', runningDelete.ok === false && /running/i.test(String(runningDelete.error)), JSON.stringify(runningDelete));
+  check('leaves the running session files and cache intact', existsSync(runningDir) && existsSync(runningCache));
   check('never forgets a RUNNING session', runningStore.detached.length === 0, JSON.stringify(runningStore.detached));
-  check('says the forget was skipped because it runs', runningDelete.steps.some((s) => String(s).indexOf('skipped-running') !== -1), JSON.stringify(runningDelete.steps));
-  check('still reports it as live', runningDelete.live === true, JSON.stringify(runningDelete));
+  check('reports nothing deleted', Array.isArray(runningDelete.deleted) && runningDelete.deleted.length === 0, JSON.stringify(runningDelete));
 
   const ODD = 'session-eeee5555-5555-4555-8555-555555555555';
   plant(ODD, 10);
@@ -721,7 +730,11 @@ try {
 
     const spillScan = await cleanupHandlers.cleanupScan({ category: 'spill' });
     check('spill scan succeeds', spillScan.ok === true, JSON.stringify(spillScan));
-    check('spill scan finds the deleted session in every spill root', spillScan.count === 3, JSON.stringify(spillScan.items));
+    check(
+      'spill scan only considers the active spillStore root',
+      spillScan.count === 1 && spillScan.items[0].rootName === 'custom-spill-root',
+      JSON.stringify(spillScan.items),
+    );
     check(
       'spill scan keeps directories of existing disk and live sessions',
       spillScan.items.every((item) => item.name === 'session-' + spillHashOf(DEAD)),
@@ -773,7 +786,7 @@ try {
     check('a running agent blocks attachment deletion', blockedDelete.ok === false && blockedDelete.blocked === 'active-agents', JSON.stringify(blockedDelete));
     check('blocked attachment deletion leaves every object in place', existsSync(orphanObject) && existsSync(fileAlias) && existsSync(fileObject));
     const busySpillScan = await busyHandlers.cleanupScan({ category: 'spill' });
-    check('the running-agent gate does not block the spill category', busySpillScan.ok === true && busySpillScan.count === 3, JSON.stringify(busySpillScan));
+    check('the running-agent gate does not block the spill category', busySpillScan.ok === true && busySpillScan.count === 1, JSON.stringify(busySpillScan));
 
     check('invalid scan category is refused as data', (await cleanupHandlers.cleanupScan({ category: 'nope' })).ok === false);
     check('empty cleanup selection is refused', (await cleanupHandlers.cleanupDelete({ categories: [] })).ok === false);
@@ -781,14 +794,18 @@ try {
 
     const cleaned = await cleanupHandlers.cleanupDelete({ categories: ['spill', 'projcache', 'attachments', 'staging'] });
     check('combined cleanup succeeds', cleaned.ok === true && cleaned.failed === 0, JSON.stringify(cleaned));
-    check('combined cleanup reports deleted count and bytes', cleaned.deleted === 7 && cleaned.bytes > 0, JSON.stringify(cleaned));
+    check('combined cleanup reports deleted count and bytes', cleaned.deleted === 5 && cleaned.bytes > 0, JSON.stringify(cleaned));
     check(
       'each category reports its own deleted count',
-      cleaned.results.spill.deleted === 3 && cleaned.results.projcache.deleted === 1
+      cleaned.results.spill.deleted === 1 && cleaned.results.projcache.deleted === 1
         && cleaned.results.attachments.deleted === 2 && cleaned.results.staging.deleted === 1,
       JSON.stringify(cleaned.results),
     );
-    check('dead spill directories are gone from every root', !existsSync(join(spillA, 'session-' + spillHashOf(DEAD))) && !existsSync(join(spillB, 'session-' + spillHashOf(DEAD))) && !existsSync(join(configuredSpill, 'session-' + spillHashOf(DEAD))));
+    check('dead spill directory is gone from the owned root', !existsSync(join(configuredSpill, 'session-' + spillHashOf(DEAD))));
+    check(
+      'default or foreign spill roots without ownership proof are never touched',
+      existsSync(join(spillA, 'session-' + spillHashOf(DEAD))) && existsSync(join(spillB, 'session-' + spillHashOf(DEAD))),
+    );
     check('surviving session spill directories stay', existsSync(join(spillA, 'session-' + spillHashOf(KEEP), 'keep.txt')) && existsSync(join(spillA, 'session-' + spillHashOf(LIVE_ONLY), 'live.txt')));
     check('spill root directories themselves stay', existsSync(spillA) && existsSync(spillB) && existsSync(configuredSpill));
     check('an unrelated temp root is never touched', existsSync(join(unrelatedRoot, 'session-' + spillHashOf(DEAD), 'keep.txt')));
@@ -938,6 +955,275 @@ try {
   } finally {
     rmSync(cleanupHome, { recursive: true, force: true });
     rmSync(cleanupTmp, { recursive: true, force: true });
+  }
+
+  // --- encoded/custom session ids -------------------------------------------
+  console.log('\nencoded session ids');
+  const encodedHome = mkdtempSync(join(tmpdir(), 'asdel-encoded-'));
+  try {
+    const customId = 'team:alpha~β';
+    const encodeDir = (raw) => {
+      if (raw === '.') return '~002E';
+      if (raw === '..') return '~002E~002E';
+      let out = '';
+      for (let index = 0; index < raw.length; index += 1) {
+        const code = raw.charCodeAt(index);
+        const ch = raw[index];
+        if (ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)) out += ch;
+        else out += '~' + code.toString(16).toUpperCase().padStart(4, '0');
+      }
+      return out;
+    };
+    const encodedDir = join(encodedHome, 'sessions', PROJECT, encodeDir(customId));
+    mkdirSync(encodedDir, { recursive: true });
+    const encodedDigest = (text) => createHash('sha256').update(text).digest('hex');
+    const refDigest = encodedDigest('encoded-ref');
+    const encodedOrphan = encodedDigest('encoded-orphan');
+    const encodedOld = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const writeEncodedAt = (path, data) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, data);
+      utimesSync(path, encodedOld, encodedOld);
+    };
+    writeEncodedAt(join(encodedHome, 'attachments', 'v1', 'objects', refDigest.slice(0, 2), refDigest), 'ref');
+    const encodedOrphanPath = join(encodedHome, 'attachments', 'v1', 'objects', encodedOrphan.slice(0, 2), encodedOrphan);
+    writeEncodedAt(encodedOrphanPath, 'orphan');
+    const encodedLog = headerLine(customId, {})
+      + JSON.stringify({ data: { attachment: { attachmentId: 'sha256:' + refDigest } } }) + '\n';
+    writeFileSync(join(encodedDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(encodedLog)));
+    const encodedSpillRoot = join(encodedHome, 'active-spill');
+    const encodedSpillHash = createHash('sha256').update(customId).digest('hex').slice(0, 12);
+    writeEncodedAt(join(encodedSpillRoot, 'session-' + encodedSpillHash, 'out.txt'), 'live spill');
+    const encodedHandlers = createHandlers(
+      { get: (name) => (name === 'spillStore' ? { root: encodedSpillRoot } : undefined) },
+      { dshHome: encodedHome },
+    );
+    const encodedInspect = await encodedHandlers.inspect({ sessionId: customId });
+    check('inspect locates an encoded session directory', encodedInspect.ok === true && encodedInspect.dirs === 1, JSON.stringify(encodedInspect));
+    const encodedOrphans = await encodedHandlers.orphans();
+    check(
+      'orphan scan reports the decoded logical id',
+      encodedOrphans.ok === true && encodedOrphans.orphans.some((item) => item.id === customId),
+      JSON.stringify(encodedOrphans),
+    );
+    const encodedAtt = await encodedHandlers.cleanupScan({ category: 'attachments' });
+    check(
+      'attachment cleanup scans an encoded session log',
+      encodedAtt.ok === true && encodedAtt.count === 1 && encodedAtt.items[0].key === encodedOrphan,
+      JSON.stringify(encodedAtt),
+    );
+    const encodedSpill = await encodedHandlers.cleanupScan({ category: 'spill' });
+    check('spill cleanup hashes the decoded session id', encodedSpill.ok === true && encodedSpill.count === 0, JSON.stringify(encodedSpill));
+    const encodedDelete = await encodedHandlers.delete({ sessionId: customId });
+    check('delete removes an encoded session directory', encodedDelete.ok === true && !existsSync(encodedDir), JSON.stringify(encodedDelete));
+  } finally {
+    rmSync(encodedHome, { recursive: true, force: true });
+  }
+
+  // --- corrupt/missing child header is withheld, never a root ---------------
+  console.log('\ncorrupt child lineage');
+  const corruptChildHome = mkdtempSync(join(tmpdir(), 'asdel-corrupt-child-'));
+  try {
+    const PARENT = 'session-91000000-0000-4000-8000-000000000001';
+    const CHILD = 'session-91000000-0000-4000-8000-000000000002';
+    mkdirSync(join(corruptChildHome, 'sessions', PROJECT, PARENT), { recursive: true });
+    writeFileSync(
+      join(corruptChildHome, 'sessions', PROJECT, PARENT, 'session.v4.jsonl'),
+      headerLine(PARENT, {}) + JSON.stringify({ type: 'session/noop', data: {} }) + '\n',
+    );
+    mkdirSync(join(corruptChildHome, 'sessions', PROJECT, CHILD), { recursive: true });
+    writeFileSync(join(corruptChildHome, 'sessions', PROJECT, CHILD, 'session.v4.jsonl'), 'not valid json\n');
+    const corruptChildHandlers = createHandlers({ get: () => undefined }, { dshHome: corruptChildHome });
+    const corruptScan = await corruptChildHandlers.orphans();
+    check(
+      'a child with a corrupt/missing header is not offered as an orphan',
+      corruptScan.ok === true && corruptScan.orphans.some((item) => item.id === PARENT)
+        && !corruptScan.orphans.some((item) => item.id === CHILD) && corruptScan.withheld === 1,
+      JSON.stringify(corruptScan),
+    );
+  } finally {
+    rmSync(corruptChildHome, { recursive: true, force: true });
+  }
+
+  // --- failed cascade leaves indexes and ancestors untouched ----------------
+  console.log('\nsession deletion consistency');
+  const failureHome = mkdtempSync(join(tmpdir(), 'asdel-failure-'));
+  try {
+    const PARENT = 'session-92000000-0000-4000-8000-000000000001';
+    const CHILD = 'session-92000000-0000-4000-8000-000000000002';
+    const parentDir = join(failureHome, 'sessions', PROJECT, PARENT);
+    const childDir = join(failureHome, 'sessions', PROJECT, CHILD);
+    mkdirSync(parentDir, { recursive: true });
+    mkdirSync(childDir, { recursive: true });
+    writeFileSync(
+      join(parentDir, 'session.v4.jsonl'),
+      headerLine(PARENT, {}) + JSON.stringify({ type: 'session/noop', data: {} }) + '\n',
+    );
+    writeFileSync(
+      join(childDir, 'session.v4.jsonl'),
+      headerLine(CHILD, { origin: 'subagent', parentSession: PARENT })
+        + JSON.stringify({ type: 'session/noop', data: {} }) + '\n',
+    );
+    mkdirSync(join(failureHome, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+    writeFileSync(join(failureHome, 'storages', 'session_projcache', 'sessions', PARENT + '.json'), '{}');
+    writeFileSync(join(failureHome, 'storages', 'session_projcache', 'sessions', CHILD + '.json'), '{}');
+    const failureRegistry = fakeRegistry([PARENT], [{ title: 'locked', sessionIds: [PARENT, CHILD] }]);
+    const removed = [];
+    const failingHandlers = createHandlers(
+      { get: (name) => (name === 'workspaceRegistry' ? failureRegistry : undefined) },
+      {
+        dshHome: failureHome,
+        emitRemoved: (id) => removed.push(id),
+        rm: async (target, options) => {
+          if (String(target) === childDir) throw Object.assign(new Error('injected lock'), { code: 'EBUSY' });
+          rmSync(target, { recursive: true, force: true, maxRetries: options && options.maxRetries, retryDelay: options && options.retryDelay });
+        },
+      },
+    );
+    const failedDelete = await failingHandlers.delete({ sessionId: PARENT });
+    check('a failed child aborts the cascade', failedDelete.ok === false && /EBUSY|injected lock/.test(String(failedDelete.error)), JSON.stringify(failedDelete));
+    check('nothing is counted as deleted on failure', Array.isArray(failedDelete.deleted) && failedDelete.deleted.length === 0, JSON.stringify(failedDelete));
+    check('the parent and failed child files remain for retry', existsSync(parentDir) && existsSync(childDir));
+    check('workspace, archive, pinned and announcements are untouched on failure',
+      failureRegistry.archivedSessionIds.includes(PARENT)
+        && failureRegistry.list()[0].sessionIds.includes(PARENT)
+        && failureRegistry.list()[0].sessionIds.includes(CHILD)
+        && removed.length === 0,
+      JSON.stringify({ archived: failureRegistry.archivedSessionIds, sessions: failureRegistry.list()[0].sessionIds, removed }));
+  } finally {
+    rmSync(failureHome, { recursive: true, force: true });
+  }
+
+  // --- running descendant blocks the whole cascade before mutation ----------
+  console.log('\nrunning descendant guard');
+  const runningChildHome = mkdtempSync(join(tmpdir(), 'asdel-running-child-'));
+  try {
+    const PARENT = 'session-93000000-0000-4000-8000-000000000001';
+    const CHILD = 'session-93000000-0000-4000-8000-000000000002';
+    const parentDir = join(runningChildHome, 'sessions', PROJECT, PARENT);
+    const childDir = join(runningChildHome, 'sessions', PROJECT, CHILD);
+    mkdirSync(parentDir, { recursive: true });
+    mkdirSync(childDir, { recursive: true });
+    writeFileSync(
+      join(parentDir, 'session.v4.jsonl'),
+      headerLine(PARENT, {}) + JSON.stringify({ type: 'session/noop', data: {} }) + '\n',
+    );
+    writeFileSync(
+      join(childDir, 'session.v4.jsonl'),
+      headerLine(CHILD, { origin: 'subagent', parentSession: PARENT })
+        + JSON.stringify({ type: 'session/noop', data: {} }) + '\n',
+    );
+    const runningChildRegistry = fakeRegistry([PARENT], [{ title: 'running', sessionIds: [PARENT] }]);
+    let announced = false;
+    const runningChildHandlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'workspaceRegistry') return runningChildRegistry;
+          if (name === 'agents') return { get: (id) => (id === CHILD ? { id: id, status: 'running' } : undefined) };
+          return undefined;
+        },
+      },
+      { dshHome: runningChildHome, emitRemoved: () => { announced = true; } },
+    );
+    const runningChildDelete = await runningChildHandlers.delete({ sessionId: PARENT });
+    check('a running child blocks the parent cascade', runningChildDelete.ok === false && /running/i.test(String(runningChildDelete.error)), JSON.stringify(runningChildDelete));
+    check('both parent and running child files remain', existsSync(parentDir) && existsSync(childDir));
+    check('archive state and announcements remain untouched', runningChildRegistry.archivedSessionIds.includes(PARENT) && announced === false);
+  } finally {
+    rmSync(runningChildHome, { recursive: true, force: true });
+  }
+
+  // --- stream errors and unbounded log lines fail cleanly -------------------
+  console.log('\nlog stream failures');
+  const missingCompressed = join(tmpdir(), 'asdel-missing-' + Date.now() + '.zst');
+  let missingThrew = false;
+  try {
+    await scanLogFile(missingCompressed, true);
+  } catch (error) {
+    missingThrew = true;
+  }
+  check('scanLogFile rejects a missing compressed log instead of crashing', missingThrew === true);
+  const streamTmp = mkdtempSync(join(tmpdir(), 'asdel-stream-'));
+  try {
+    const validLog = join(streamTmp, 'valid.jsonl');
+    writeFileSync(validLog, headerLine('session-94000000-0000-4000-8000-000000000001', {}) + '\n');
+    let poolThrew = false;
+    try {
+      await scanLogFiles([{ file: missingCompressed, compressed: true }, { file: validLog, compressed: false }]);
+    } catch (error) {
+      poolThrew = true;
+    }
+    check('the worker-pool path rejects a missing compressed log without crashing', poolThrew === true);
+    const longLog = join(streamTmp, 'long.jsonl');
+    writeFileSync(longLog, 'x'.repeat(32 * 1024 * 1024 + 32));
+    let longThrew = false;
+    try {
+      await scanLogFile(longLog, false);
+    } catch (error) {
+      longThrew = /exceeds/.test(String(error.message));
+    }
+    check('a newline-free log over the line cap is refused', longThrew === true);
+  } finally {
+    rmSync(streamTmp, { recursive: true, force: true });
+  }
+
+  // --- projection-cache cleanup reports the bytes evicted by the domain -----
+  console.log('\nprojection-cache cleanup accounting');
+  const cacheBytesHome = mkdtempSync(join(tmpdir(), 'asdel-cachebytes-'));
+  try {
+    const DEAD = 'session-95000000-0000-4000-8000-000000000001';
+    mkdirSync(join(cacheBytesHome, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+    writeFileSync(join(cacheBytesHome, 'storages', 'session_projcache', 'sessions', DEAD + '.json'), '1234567890');
+    const records = new Map([[DEAD, {}]]);
+    const filePath = join(cacheBytesHome, 'storages', 'session_projcache', 'sessions', DEAD + '.json');
+    const autoDeleteDomain = {
+      get: (name) => (name === 'session_projcache'
+        ? {
+          table: (table) => (table === 'sessions'
+            ? {
+              delete(key) {
+                if (key !== DEAD) return Promise.resolve(false);
+                records.delete(key);
+                rmSync(filePath, { force: true });
+                return Promise.resolve(true);
+              },
+            }
+            : undefined),
+        }
+        : undefined),
+    };
+    const cacheBytesHandlers = createHandlers(
+      { get: (name) => (name === 'storageDomain' ? autoDeleteDomain : undefined) },
+      { dshHome: cacheBytesHome },
+    );
+    const preview = await cacheBytesHandlers.cleanupScan({ category: 'projcache' });
+    const removedBytes = await cacheBytesHandlers.cleanupDelete({ categories: ['projcache'] });
+    check('preview reports the cache record size', preview.ok === true && preview.bytes === 10, JSON.stringify(preview));
+    check(
+      'deleting a record evicted with its file reports the preview bytes, not zero',
+      removedBytes.ok === true && removedBytes.bytes === 10 && removedBytes.results.projcache.bytes === 10,
+      JSON.stringify(removedBytes),
+    );
+    const DEAD_TWO = 'session-95000000-0000-4000-8000-000000000002';
+    writeFileSync(join(cacheBytesHome, 'storages', 'session_projcache', 'sessions', DEAD_TWO + '.json'), '{}');
+    const failingDomain = {
+      get: (name) => (name === 'session_projcache'
+        ? { table: () => ({ delete: async () => { throw new Error('domain write failed'); } }) }
+        : undefined),
+    };
+    const failingHandlers = createHandlers(
+      { get: (name) => (name === 'storageDomain' ? failingDomain : undefined) },
+      { dshHome: cacheBytesHome },
+    );
+    const failedEviction = await failingHandlers.cleanupDelete({ categories: ['projcache'] });
+    check(
+      'a storage-domain eviction failure is reported instead of silently counted as success',
+      failedEviction.ok === false && failedEviction.failed === 1 && failedEviction.deleted === 0
+        && failedEviction.failures.some((item) => /eviction failed/.test(String(item.error))),
+      JSON.stringify(failedEviction),
+    );
+  } finally {
+    rmSync(cacheBytesHome, { recursive: true, force: true });
   }
 } finally {
   rmSync(home, { recursive: true, force: true });

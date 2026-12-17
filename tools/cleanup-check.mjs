@@ -8,7 +8,7 @@
  * entry render the shared Sessions/File cleanup switch.
  *
  * Usage:
- *   node tools/cleanup-check.mjs <url> <chrome> <dshHome> [spillRoot] [screenshot.png]
+ *   node tools/cleanup-check.mjs <url> <chrome> <dshHome> [spillRoot] [screenshot.png] [zh|en]
  *
  * Only run this against a throwaway DSH home and a host whose TEMP/TMP points at
  * spillRoot: it writes fixtures and permanently deletes the candidates it found.
@@ -21,6 +21,8 @@ import {
   rmSync,
   existsSync,
   utimesSync,
+  readdirSync,
+  statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,6 +33,43 @@ const chromePath = process.argv[3];
 const dshHome = process.argv[4];
 const spillRoot = process.argv[5] || tmpdir();
 const shotPath = process.argv[6];
+const lang = process.argv[7] === 'en' ? 'en' : 'zh';
+const STRINGS = {
+  zh: {
+    tabSessions: '会话清理',
+    tabFiles: '文件清理',
+    rescan: '重新扫描',
+    found1: '发现 1 项',
+    nothing: '没有发现可清理项',
+    oneFile: '1 个文件',
+    delete4: '删除所选（4 类）',
+    delete3: '删除所选（3 类）',
+    delete1: '删除所选（1 类）',
+    confirmYes: '确认删除所选',
+    confirmNeedle: '不可恢复',
+    cancel: '取消',
+    result4: '已删除 4 项',
+    result1: '已删除 1 项',
+    closeLabel: '关闭提示',
+  },
+  en: {
+    tabSessions: 'Sessions',
+    tabFiles: 'File cleanup',
+    rescan: 'Scan again',
+    found1: '1 item(s)',
+    nothing: 'Nothing to clean',
+    oneFile: '1 file(s)',
+    delete4: 'Delete selected (4)',
+    delete3: 'Delete selected (3)',
+    delete1: 'Delete selected (1)',
+    confirmYes: 'Delete selected',
+    confirmNeedle: 'cannot be undone',
+    cancel: 'Cancel',
+    result4: 'deleted 4 item(s)',
+    result1: 'deleted 1 item(s)',
+    closeLabel: 'Dismiss notice',
+  },
+}[lang];
 const port = 9362;
 const profile = mkdtempSync(join(tmpdir(), 'asdel-cleanup-ui-'));
 
@@ -38,6 +77,23 @@ const chrome = spawn(chromePath, [
   '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run', '--hide-scrollbars',
   `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: 'ignore' });
+
+let activeWs = null;
+const fixturePaths = [];
+let resourcesCleaned = false;
+function cleanupResources() {
+  if (resourcesCleaned) return;
+  resourcesCleaned = true;
+  try { if (activeWs !== null) activeWs.close(); } catch {}
+  try { chrome.kill(); } catch {}
+  try { rmSync(profile, { recursive: true, force: true }); } catch {}
+  for (const path of fixturePaths) {
+    try { rmSync(path, { recursive: true, force: true }); } catch {}
+  }
+}
+process.on('exit', cleanupResources);
+process.on('uncaughtException', (error) => { console.error(error); cleanupResources(); process.exit(1); });
+process.on('unhandledRejection', (error) => { console.error(error); cleanupResources(); process.exit(1); });
 
 let failures = 0;
 function check(label, ok, detail) {
@@ -61,6 +117,7 @@ const ws = await new Promise((resolve, reject) => {
   s.addEventListener('open', () => resolve(s), { once: true });
   s.addEventListener('error', () => reject(new Error('ws error')), { once: true });
 });
+activeWs = ws;
 let nextId = 1;
 const pending = new Map();
 const errors = [];
@@ -116,7 +173,22 @@ const writeAt = (path, data, old) => {
 const digest = (text) => createHash('sha256').update(text).digest('hex');
 const GONE = 'session-99990000-0000-4000-8000-000000000042';
 const spillHash = createHash('sha256').update(GONE).digest('hex').slice(0, 12);
-const spillDir = join(spillRoot, 'dsh-spill-CLEAN1', 'session-' + spillHash);
+// The plugin now only cleans the current host's live spillStore root. A fresh
+// throwaway host creates one random `dsh-spill-XXXXXX` root at boot; use the
+// newest one present in the isolated temp directory rather than inventing a
+// root the plugin would (correctly) refuse to touch.
+const spillRootEntries = existsSync(spillRoot)
+  ? readdirSync(spillRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /^dsh-spill-[A-Za-z0-9]{6}$/.test(entry.name))
+  : [];
+if (spillRootEntries.length === 0) {
+  console.error('cleanup-check: no dsh-spill-* root found under ' + spillRoot + '; is the throwaway host running?');
+  process.exit(1);
+}
+const activeSpillRoot = spillRootEntries
+  .map((entry) => ({ path: join(spillRoot, entry.name), mtime: statSync(join(spillRoot, entry.name)).mtimeMs }))
+  .sort((a, b) => b.mtime - a.mtime)[0].path;
+const spillDir = join(activeSpillRoot, 'session-' + spillHash);
 const spillFile = join(spillDir, 'tool-output.log');
 const objectDigest = digest('cleanup-ui-old-object');
 const objectPath = join(dshHome, 'attachments', 'v1', 'objects', objectDigest.slice(0, 2), objectDigest);
@@ -125,6 +197,7 @@ const freshPath = join(dshHome, 'attachments', 'v1', 'objects', freshDigest.slic
 const stagingOld = join(dshHome, 'attachments', 'v1', 'tmp', 'old-upload-ui');
 const stagingFresh = join(dshHome, 'attachments', 'v1', 'tmp', 'fresh-upload-ui');
 const pcOld = join(dshHome, 'storages', 'session_projcache', 'sessions', GONE + '.json');
+fixturePaths.push(spillDir, objectPath, freshPath, stagingOld, stagingFresh, pcOld);
 
 try {
   writeAt(spillFile, 'old spill output', true);
@@ -183,7 +256,7 @@ async function scanCategory(category) {
     btn.click();
   })()`);
   await waitFor(
-    `(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="${category}"]'); const b = card && card.querySelector('.asdel-clean-scan'); return b && /^(重新扫描|Scan again)$/.test(b.textContent.trim()); })()`,
+    `(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="${category}"]'); const b = card && card.querySelector('.asdel-clean-scan'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)}; })()`,
     30000,
     'scan of ' + category,
   );
@@ -198,10 +271,18 @@ check('the sidebar entry could be clicked', opened === 'clicked', opened);
 const initial = JSON.parse(await evaluate(`(() => {
   const root = document.querySelector('.asdel-page');
   const tabs = root ? [...root.querySelectorAll('.asdel-tab')].map((b) => ({ text: b.textContent.trim(), selected: b.getAttribute('aria-selected') })) : [];
-  return JSON.stringify({ tabs, section: root ? root.querySelector('.asdel-section') !== null : false, clean: root ? root.querySelector('.asdel-clean') !== null : false });
+  const panels = root ? [...root.querySelectorAll('.asdel-tabpanel')] : [];
+  return JSON.stringify({
+    tabs,
+    panels: panels.length,
+    section: panels.length === 2 && panels[0].querySelector('.asdel-section') !== null,
+    cleanMounted: panels.length === 2 && panels[1].querySelector('.asdel-clean') !== null,
+    filesHidden: panels.length === 2 ? panels[1].hidden : null,
+    sessionsHidden: panels.length === 2 ? panels[0].hidden : null,
+  });
 })()`));
-check('the page shows two switch tabs', initial.tabs.length === 2 && initial.tabs[0].text === '会话清理' && initial.tabs[1].text === '文件清理', JSON.stringify(initial.tabs));
-check('Sessions is the default tab', initial.tabs[0] && initial.tabs[0].selected === 'true' && initial.section === true && initial.clean === false, JSON.stringify(initial));
+check('the page shows two switch tabs', initial.tabs.length === 2 && initial.tabs[0].text === STRINGS.tabSessions && initial.tabs[1].text === STRINGS.tabFiles, JSON.stringify(initial.tabs));
+check('Sessions is the default visible tab while the file view stays mounted hidden', initial.tabs[0] && initial.tabs[0].selected === 'true' && initial.section === true && initial.cleanMounted === true && initial.filesHidden === true && initial.sessionsHidden === false, JSON.stringify(initial));
 
 const switched = await evaluate(`(() => {
   const root = document.querySelector('.asdel-page');
@@ -211,7 +292,7 @@ const switched = await evaluate(`(() => {
   return 'clicked';
 })()`);
 check('the File cleanup tab could be clicked', switched === 'clicked', switched);
-await waitFor(`document.querySelector('.asdel-page .asdel-clean') !== null`, 3000, 'file cleanup view');
+await waitFor(`(() => { const panels = [...document.querySelectorAll('.asdel-page .asdel-tabpanel')]; return panels.length === 2 && panels[1].hidden === false; })()`, 3000, 'file cleanup view');
 const layout = JSON.parse(await evaluate(`(() => {
   const root = document.querySelector('.asdel-page .asdel-clean');
   const cards = root ? [...root.querySelectorAll('.asdel-clean-card')].map((c) => c.getAttribute('data-clean-category')) : [];
@@ -224,7 +305,7 @@ const seen = {};
 for (const category of ['spill', 'projcache', 'attachments', 'staging']) {
   const state = await scanCategory(category);
   seen[category] = state;
-  check('scan of ' + category + ' lists its fixture', state.summary !== null && /发现 1 项/.test(state.summary) && state.hasCheckbox === true && state.blocked === null, JSON.stringify(state));
+  check('scan of ' + category + ' lists its fixture', state.summary !== null && state.summary.includes(STRINGS.found1) && state.hasCheckbox === true && state.blocked === null, JSON.stringify(state));
 }
 // Expand the spill details and assert the displayed name and metadata.
 await evaluate(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="spill"]'); card.querySelector('.asdel-link').click(); })()`);
@@ -234,7 +315,7 @@ const details = JSON.parse(await evaluate(`(() => {
   const item = card.querySelector('.asdel-clean-item');
   return JSON.stringify({ name: item ? item.querySelector('.asdel-clean-item-name').textContent : null, meta: item ? item.querySelector('.asdel-clean-item-meta').textContent : null });
 })()`));
-check('expanded details show the spill directory and its files', details.name === 'session-' + spillHash && /1 个文件/.test(details.meta || ''), JSON.stringify(details));
+check('expanded details show the spill directory and its files', details.name === 'session-' + spillHash && String(details.meta || '').includes(STRINGS.oneFile), JSON.stringify(details));
 if (shotPath) {
   const shot = await send('Page.captureScreenshot', { format: 'png' }, session);
   if (shot && shot.data) {
@@ -242,6 +323,14 @@ if (shotPath) {
     console.log('  screenshot: ' + shotPath);
   }
 }
+
+// Switching tabs must not unmount either view: scan results stay intact.
+await evaluate(`[...document.querySelectorAll('.asdel-page .asdel-tab')][0].click()`);
+await settle(250);
+await evaluate(`[...document.querySelectorAll('.asdel-page .asdel-tab')][1].click()`);
+await settle(250);
+const preserved = await cardState('spill');
+check('switching tabs preserves scan results and expanded details', preserved.summary !== null && preserved.summary.includes(STRINGS.found1) && preserved.detailsOpen === 'true', JSON.stringify(preserved));
 
 // 3. Select every category, confirm, delete, and rescan.
 for (const category of ['spill', 'projcache', 'attachments', 'staging']) {
@@ -262,72 +351,118 @@ function sameRect(a, b) {
     && Math.abs(a.width - b.width) < 0.01 && Math.abs(a.height - b.height) < 0.01;
 }
 
+// Arming then rescanning one category must disarm and clear that category's
+// stale selection instead of leaving an enabled confirm with nothing selected.
+await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.confirmYes)}; })()`, 2000, 'armed before rescan');
+await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="spill"] .asdel-clean-scan').click()`);
+await waitFor(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="spill"]'); const b = card && card.querySelector('.asdel-clean-scan'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)}; })()`, 15000, 'spill rescan while armed');
+const afterRescan = JSON.parse(await evaluate(`(() => {
+  const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger');
+  const m = document.querySelector('.asdel-clean-message');
+  const cb = document.querySelector('.asdel-clean-card[data-clean-category="spill"] input[type="checkbox"]');
+  return JSON.stringify({ label: b ? b.textContent.trim() : null, message: m ? m.textContent : null, checked: cb ? cb.checked : null });
+})()`));
+check('rescanning while armed disarms and clears that category', afterRescan.label === STRINGS.delete3 && afterRescan.checked === false && !afterRescan.message.includes(STRINGS.confirmNeedle), JSON.stringify(afterRescan));
+await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="spill"] input[type="checkbox"]').click()`);
+await settle(120);
+
 const beforeArm = await primaryState();
-check('the footer shows the selected-category count', beforeArm.exists && beforeArm.label === '删除所选（4 类）', JSON.stringify(beforeArm));
+check('the footer shows the selected-category count', beforeArm.exists && beforeArm.label === STRINGS.delete4, JSON.stringify(beforeArm));
+
+// Geometry must stay stable in both languages and at narrow Settings widths,
+// where the confirmation message wraps to a second line.
+for (const width of [1280, 800, 520]) {
+  await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false }, session);
+  await settle(180);
+  const idle = await primaryState();
+  await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
+  await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); const m = document.querySelector('.asdel-clean-message'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.confirmYes)} && m && m.textContent.includes(${JSON.stringify(STRINGS.confirmNeedle)}); })()`, 2000, 'confirmation prompt at ' + width);
+  const armedState = await primaryState();
+  check('arming at ' + width + 'px does not move or resize the danger button', sameRect(idle, armedState), JSON.stringify({ width, idle, armedState }));
+  if (width === 1280) {
+    const confirmText = await evaluate(`document.querySelector('.asdel-clean-message').textContent`);
+    check('the confirmation says the delete is permanent', confirmText.includes(STRINGS.confirmNeedle), confirmText);
+    const cancelState = JSON.parse(await evaluate(`(() => { const b = document.querySelector('.asdel-clean-slot-cancel .asdel-btn'); return JSON.stringify({ exists: b !== null, label: b ? b.textContent.trim() : null }); })()`));
+    check('the reserved cancel slot shows a Cancel button while armed', cancelState.exists === true && cancelState.label === STRINGS.cancel, JSON.stringify(cancelState));
+  }
+  await evaluate(`document.querySelector('.asdel-clean-slot-cancel .asdel-btn').click()`);
+  await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.delete4)}; })()`, 2000, 'cancel to disarm at ' + width);
+  const disarmedState = await primaryState();
+  check('cancelling at ' + width + 'px keeps the danger button rectangle', sameRect(idle, disarmedState), JSON.stringify({ width, idle, disarmedState }));
+}
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, session);
+await settle(180);
 await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
-await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); const m = document.querySelector('.asdel-clean-message'); return b && b.textContent.trim() === '确认删除所选' && m && /不可恢复/.test(m.textContent); })()`, 2000, 'confirmation prompt');
-const armedState = await primaryState();
-const confirmText = await evaluate(`document.querySelector('.asdel-clean-message').textContent`);
-check('the confirmation says the delete is permanent', /不可恢复/.test(confirmText), confirmText);
-check('arming the confirmation does not move or resize the danger button', sameRect(beforeArm, armedState), JSON.stringify({ beforeArm, armedState }));
-const cancelState = JSON.parse(await evaluate(`(() => { const b = document.querySelector('.asdel-clean-slot-cancel .asdel-btn'); return JSON.stringify({ exists: b !== null, label: b ? b.textContent.trim() : null }); })()`));
-check('the reserved cancel slot shows a Cancel button while armed', cancelState.exists === true && cancelState.label === '取消', JSON.stringify(cancelState));
-await evaluate(`document.querySelector('.asdel-clean-slot-cancel .asdel-btn').click()`);
-await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '删除所选（4 类）'; })()`, 2000, 'cancel to disarm');
-const disarmedState = await primaryState();
-check('cancelling keeps the danger button in the same rectangle', sameRect(beforeArm, disarmedState), JSON.stringify({ beforeArm, disarmedState }));
-await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
-await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '确认删除所选'; })()`, 2000, 'confirmation prompt again');
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.confirmYes)}; })()`, 2000, 'final confirmation');
 check('re-arming still leaves the danger button in place', sameRect(beforeArm, await primaryState()));
 await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
-await waitFor(`(() => { const cards = [...document.querySelectorAll('.asdel-clean-card')]; return cards.length === 4 && cards.every((c) => { const b = c.querySelector('.asdel-clean-scan'); return b && /^(扫描|重新扫描)$/.test(b.textContent.trim()) && !/扫描中/.test(b.textContent); }); })() && document.querySelector('.asdel-clean-result') !== null`, 30000, 'cleanup completion and rescan');
-await settle(300);
+
+// Capture the success notice IMMEDIATELY: the four automatic rescans may take
+// longer than its 3-second lifetime.
+await waitFor(`(() => { const box = document.querySelector('.asdel-clean-result'); return box !== null && box.querySelector('.asdel-clean-result-text').textContent.includes(${JSON.stringify(STRINGS.result4)}); })()`, 30000, 'four-item cleanup result');
 const result = JSON.parse(await evaluate(`(() => {
   const box = document.querySelector('.asdel-clean-result');
-  const summaries = [...document.querySelectorAll('.asdel-clean-card')].map((c) => ({ cat: c.getAttribute('data-clean-category'), summary: c.querySelector('.asdel-clean-summary') ? c.querySelector('.asdel-clean-summary').textContent : null, blocked: c.querySelector('.asdel-clean-blocked') ? c.querySelector('.asdel-clean-blocked').textContent : null }));
   const footer = document.querySelector('.asdel-clean-footer');
   const afterFooter = box !== null && footer !== null && (footer.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-  return JSON.stringify({ text: box ? box.querySelector('.asdel-clean-result-text').textContent : null, ok: box ? box.classList.contains('asdel-clean-result-ok') : false, summaries, afterFooter });
+  return JSON.stringify({ text: box ? box.querySelector('.asdel-clean-result-text').textContent : null, ok: box ? box.classList.contains('asdel-clean-result-ok') : false, afterFooter });
 })()`));
-check('the result summary reports four deleted items', result.text !== null && /已删除 4 项/.test(result.text) && result.ok === true, JSON.stringify(result));
+check('the result summary reports four deleted items', result.text !== null && result.text.includes(STRINGS.result4) && result.ok === true, JSON.stringify(result));
 check('the result notice sits after the footer so its appearance cannot push the buttons', result.afterFooter === true, JSON.stringify(result));
-check('all categories were rescanned to empty', result.summaries.every((s) => s.summary === '没有发现可清理项'), JSON.stringify(result.summaries));
-check('deleted fixture files are gone', !existsSync(spillFile) && !existsSync(objectPath) && !existsSync(stagingOld) && !existsSync(pcOld));
-check('fresh objects inside the grace period survive', existsSync(freshPath) && existsSync(stagingFresh));
-
-// 3b. Result notice: close button plus auto-dismiss for success.
 const closeControl = JSON.parse(await evaluate(`(() => {
   const close = document.querySelector('.asdel-clean-result .asdel-notice-close');
   return JSON.stringify({ exists: close !== null, label: close ? close.getAttribute('aria-label') : null, text: close ? close.textContent.trim() : null });
 })()`));
-check('the cleanup result has a close button', closeControl.exists === true && closeControl.label === '关闭提示' && closeControl.text === '×', JSON.stringify(closeControl));
+check('the cleanup result has a 24px close button', closeControl.exists === true && closeControl.label === STRINGS.closeLabel && closeControl.text === '×', JSON.stringify(closeControl));
+const closeBox = JSON.parse(await evaluate(`(() => { const r = document.querySelector('.asdel-clean-result .asdel-notice-close').getBoundingClientRect(); return JSON.stringify({ w: r.width, h: r.height }); })()`));
+check('the close target is at least 24x24 px', closeBox.w >= 24 && closeBox.h >= 24, JSON.stringify(closeBox));
 await evaluate(`document.querySelector('.asdel-clean-result .asdel-notice-close').click()`);
 await settle(150);
 check('clicking the close button dismisses the result immediately', await evaluate(`document.querySelector('.asdel-clean-result') === null`));
 
-// A second success run (one staging file) proves the timer auto-dismisses.
+// Wait for the four automatic rescans AFTER capturing/closing the notice.
+await waitFor(`(() => { const cards = [...document.querySelectorAll('.asdel-clean-card')]; return cards.length === 4 && cards.every((c) => { const b = c.querySelector('.asdel-clean-scan'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)}; }); })()`, 30000, 'rescan after first cleanup');
+const summaries = JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('.asdel-clean-card')].map((c) => ({ cat: c.getAttribute('data-clean-category'), summary: c.querySelector('.asdel-clean-summary') ? c.querySelector('.asdel-clean-summary').textContent : null })))`));
+check('all categories were rescanned to empty', summaries.every((s) => s.summary === STRINGS.nothing), JSON.stringify(summaries));
+check('deleted fixture files are gone', !existsSync(spillFile) && !existsSync(objectPath) && !existsSync(stagingOld) && !existsSync(pcOld));
+check('fresh objects inside the grace period survive', existsSync(freshPath) && existsSync(stagingFresh));
+
+// 3b. A second success run proves the timer auto-dismisses. Hover over the
+// notice first to prove the timer pauses, then leave to let it finish.
 writeAt(stagingOld, 'old staging again', true);
 await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="staging"] .asdel-clean-scan').click()`);
-await waitFor(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="staging"]'); const s = card && card.querySelector('.asdel-clean-summary'); const b = card && card.querySelector('.asdel-clean-scan'); return s && /发现 1 项/.test(s.textContent) && b && /^(重新扫描|Scan again)$/.test(b.textContent.trim()); })()`, 10000, 'second staging scan');
+await waitFor(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="staging"]'); const s = card && card.querySelector('.asdel-clean-summary'); const b = card && card.querySelector('.asdel-clean-scan'); return s && s.textContent.includes(${JSON.stringify(STRINGS.found1)}) && b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)}; })()`, 10000, 'second staging scan');
 await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="staging"] input[type="checkbox"]').click()`);
-await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '删除所选（1 类）'; })()`, 2000, 'one selected category');
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.delete1)}; })()`, 2000, 'one selected category');
 await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
-await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '确认删除所选'; })()`, 2000, 'second confirmation');
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.confirmYes)}; })()`, 2000, 'second confirmation');
 await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
-await waitFor(`(() => { const box = document.querySelector('.asdel-clean-result'); return box !== null && /已删除 1 项/.test(box.querySelector('.asdel-clean-result-text').textContent); })()`, 15000, 'second cleanup result');
+await waitFor(`(() => { const box = document.querySelector('.asdel-clean-result'); return box !== null && box.querySelector('.asdel-clean-result-text').textContent.includes(${JSON.stringify(STRINGS.result1)}); })()`, 15000, 'second cleanup result');
 const secondText = await evaluate(`document.querySelector('.asdel-clean-result .asdel-clean-result-text').textContent`);
-check('the second cleanup reports one deleted item', /已删除 1 项/.test(secondText) && !existsSync(stagingOld), String(secondText));
+check('the second cleanup reports one deleted item', secondText.includes(STRINGS.result1) && !existsSync(stagingOld), String(secondText));
+// Pause while hovered: still visible well past the normal 3-second window.
+await evaluate(`document.querySelector('.asdel-clean-result').dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); document.querySelector('.asdel-clean-result').dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));`);
 await settle(3600);
-check('a successful cleanup result auto-dismisses after a few seconds', await evaluate(`document.querySelector('.asdel-clean-result') === null`));
+check('hovering the success notice pauses its auto-dismiss timer', await evaluate(`document.querySelector('.asdel-clean-result') !== null`));
+await evaluate(`document.querySelector('.asdel-clean-result').dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })); document.querySelector('.asdel-clean-result').dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));`);
+await settle(4500);
+check('after leaving, the success notice auto-dismisses', await evaluate(`document.querySelector('.asdel-clean-result') === null`));
+await waitFor(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="staging"]'); const b = card && card.querySelector('.asdel-clean-scan'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)}; })()`, 20000, 'rescan after second cleanup');
 
 // 4. Back to Sessions: the original section is still intact.
 await evaluate(`(() => { const tabs = [...document.querySelectorAll('.asdel-page .asdel-tab')]; tabs[0].click(); })()`);
 await settle(400);
 const back = JSON.parse(await evaluate(`(() => {
   const root = document.querySelector('.asdel-page');
-  return JSON.stringify({ section: root ? root.querySelector('.asdel-section') !== null : false, search: root ? root.querySelector('.asdel-search input') !== null : false, clean: root ? root.querySelector('.asdel-clean') !== null : false });
+  const panels = root ? [...root.querySelectorAll('.asdel-tabpanel')] : [];
+  return JSON.stringify({
+    section: panels.length === 2 && panels[0].querySelector('.asdel-section') !== null,
+    search: panels.length === 2 && panels[0].querySelector('.asdel-search input') !== null,
+    sessionsHidden: panels.length === 2 ? panels[0].hidden : null,
+    filesHidden: panels.length === 2 ? panels[1].hidden : null,
+  });
 })()`));
-check('switching back restores the untouched Sessions view', back.section === true && back.search === true && back.clean === false, JSON.stringify(back));
+check('switching back restores the untouched Sessions view and hides file cleanup', back.section === true && back.search === true && back.sessionsHidden === false && back.filesHidden === true, JSON.stringify(back));
 
 // 5. Settings entry renders the same switch.
 const shortcut = { key: ',', code: 'Comma', windowsVirtualKeyCode: 188, nativeVirtualKeyCode: 188, modifiers: 3 };
@@ -345,16 +480,11 @@ const settingsTabs = JSON.parse(await evaluate(`(() => {
   const tabs = [...document.querySelectorAll('.asdel-tabs .asdel-tab')].map((b) => b.textContent.trim());
   return JSON.stringify({ tabs, page: document.querySelectorAll('.asdel-tabs').length });
 })()`));
-check('Settings shows the same shared two-tab switch', settingsTabs.tabs.length === 2 && settingsTabs.tabs[0] === '会话清理' && settingsTabs.tabs[1] === '文件清理', JSON.stringify(settingsTabs));
+check('Settings shows the same shared two-tab switch', settingsTabs.tabs.length === 2 && settingsTabs.tabs[0] === STRINGS.tabSessions && settingsTabs.tabs[1] === STRINGS.tabFiles, JSON.stringify(settingsTabs));
 
 check('no page exception was thrown', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
 
 // Cleanup any fixture that was not deleted by the UI (e.g. on failure).
-for (const path of [spillDir, objectPath, freshPath, stagingOld, stagingFresh, pcOld]) {
-  try { rmSync(path, { recursive: true, force: true }); } catch {}
-}
+cleanupResources();
 console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));
-ws.close();
-chrome.kill();
-try { rmSync(profile, { recursive: true, force: true }); } catch {}
 process.exit(failures === 0 ? 0 : 1);

@@ -1,28 +1,46 @@
 # tools — verification scripts
 
 Small, dependency-free scripts used while developing this plugin. They are kept
-out of the published package (`files[]` in `package.json` lists only `lib/` plus
-the patch and README), so they never ship to users.
+out of the published package (`package.json` `files` publishes only runtime
+files — `lib/`, locale JSON, icon, patch, README and TODO — so `tools/` never
+ships to users).
 
 Each script takes its inputs as arguments and prints a verdict; none of them
 hardcode a machine path.
 
-`npm run check` runs the two platform-neutral suites (`host-core-check` and
-`route-check`); neither needs a browser or a running DSH.
+`npm run check` runs the client static/dictionary check (`client-static-check`),
+the platform-neutral `host-core-check` and the RPC `route-check`; none needs a
+browser or a running DSH.
+
+## `client-static-check.mjs` — no browser, no arguments
+
+Runs `node --check lib/client.js`, extracts the real ZH/EN dictionaries from the
+bundle, and verifies matching keys/order, identical `{placeholder}` sets, every
+literal/dynamic `t()` key exists, and no dictionary key is unused.
+
+```bash
+node tools/client-static-check.mjs
+```
 
 ## `host-core-check.mjs` — no browser, no shell, no arguments
 
 Runs the real `createHandlers()` from `lib/host-core.js` against a synthetic DSH
 home in the OS temp directory, covering `inspect`, `orphans` and `delete`, plus
-the containment rules (removals stay inside the DSH home; a symlinked session
-directory is unlinked, never its target). It also drives all four `cleanupScan` /
-`cleanupDelete` categories with injected DSH home and temp roots: orphan spill
-directories (including a configured spill root), orphan projection records,
-unreferenced attachments (log + live references, 24-hour grace, running-agent
-block, alias grouping, re-check at delete time) and expired staging files, plus
-fail-closed behaviour for unreadable logs. A multi-log case covers the parallel worker
-scan path and per-log cache invalidation after a log changes or a new session appears.
-It asserts that no PowerShell transport has crept back into the module.
+the containment rules (removals stay inside the DSH home; encoded/custom session
+ids such as `:`/`~`/Unicode map to DSH's on-disk `~XXXX` segments). It asserts
+that running sessions and running descendants refuse deletion before any
+mutation, a failed cascade stops before touching ancestors/indexes, and corrupt
+or missing child headers are withheld rather than offered as root orphans. It
+also drives all four `cleanupScan`/`cleanupDelete` categories: orphan spill
+directories under the **active `spillStore` root only** (unproven default/foreign
+roots stay untouched), orphan projection records (including byte accounting when
+the storage domain deletes the file itself), unreferenced attachments (log + live
+references, 24-hour grace, running-agent block, alias grouping, re-check at
+delete time, 32M-character line cap) and expired staging files, plus fail-closed
+behaviour for unreadable logs and missing compressed streams (sequence and
+worker-pool paths). A multi-log case covers the parallel worker scan path and
+per-log cache invalidation. It asserts that no PowerShell transport has crept
+back into the module.
 
 ```bash
 node tools/host-core-check.mjs
@@ -51,35 +69,30 @@ node tools/route-check.mjs
 ## `cleanup-check.mjs` — real browser, throwaway Harness only
 
 Plants one old candidate in each cleanup category under an isolated DSH home and
-spill root, opens the plugin's sidebar page, and drives the real cleanup view:
-the shared Sessions / File cleanup switch, each category's Scan preview and
-expanded details, selecting all categories, the confirmation step, Delete,
-automatic re-scan, result summary, deletion of the fixtures, and preservation of
-fresh within-grace objects. It also asserts the footer danger button keeps the
-exact same rectangle across arming, cancelling and re-arming, and that the result
-notice is rendered after the footer. It verifies the result's close button, then
-runs a second cleanup to prove a successful notice auto-dismisses after a few
-seconds. It checks that the Sessions view is untouched and that Settings renders
-the same switch. Finally it removes any fixture the check left behind.
+the host's live spill root, opens the plugin's sidebar page, and drives the real
+cleanup view: the shared Sessions / File cleanup switch, each category's Scan
+preview and expanded details, tab-switch state preservation, disarming on a
+rescan while armed, selecting categories, confirmation, Delete, immediate capture
+of the result notice before slow rescans, deletion of fixtures, and preservation
+of fresh within-grace objects. It asserts the footer danger button keeps the
+exact same rectangle across arm/cancel/re-arm at **1280, 800 and 520 px** (so
+wrapping confirmation text cannot shift it), that the result sits after the
+footer, that the close target is at least 24×24 px, that hovering pauses the
+auto-dismiss timer and leaving lets it disappear. It checks that the Sessions
+view is hidden-but-mounted and untouched, and that Settings renders the same
+switch. It supports `zh` and `en` and cleans Chrome/profile/fixtures via
+exit/error handlers as well as its final cleanup.
 
 ```bash
-node tools/cleanup-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" "<dshHome>" "<spillRoot>"
+node tools/cleanup-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" "<dshHome>" "<spillRoot>" [screenshot.png] [zh|en]
 ```
 
 **Only run it against a throwaway DSH home and a host whose `TEMP`/`TMP` points at
-`spillRoot`** — it writes fixtures and permanently deletes what it scans.
-
-## `position-check.mjs` — no browser, no arguments
-
-Checks the rule that the operated row keeps its list position in every phase of
-a delete: armed, busy, and after the host's stream update has dropped the row
-from the archive set. That last phase is the one that used to jump to the bottom.
-
-```bash
-node tools/position-check.mjs
-```
-
-Exits non-zero if the row moves.
+`spillRoot`** — it writes fixtures and permanently deletes what it scans. The
+script plants into the newest existing `dsh-spill-XXXXXX` root under `spillRoot`
+(the throwaway host's live `spillStore` root); start a fresh isolated host before
+running it. To exercise English, run a throwaway profile whose locale preference
+is `en` and pass `en`.
 
 ## `orphan-path-check.mjs` — real browser, needs a running Harness
 
@@ -99,11 +112,11 @@ neighbours (compared in pixels); and nothing resurfaces once the notice expires.
 node tools/orphan-path-check.mjs "http://127.0.0.1:3220/?token=<TOKEN>" "<chrome.exe>"
 ```
 
-It needs planted orphan fixtures — empty directories under
-`<dshHome>/sessions/<any-project>/<session-id>/` are enough, since the scan
-enumerates directories. **Give them no artifact file**: a stray `session.jsonl`
-makes the workspace registry refuse to start (the backend expects
-`session.v4.jsonl.zstd`).
+It needs planted orphan fixtures with **valid, readable session logs** under
+`<dshHome>/sessions/<any-project>/<session-id>/` (the backend this home is
+configured for uses `session.v4.jsonl.zstd` with a readable session header). An
+empty directory or unreadable/corrupt header is now conservatively withheld
+rather than offered as a root orphan, so it will not appear in this check.
 
 Validated both ways: it passes on the current build and **fails on the previous
 one** (8 failed checks, including the misplacement itself), so it genuinely
@@ -235,9 +248,9 @@ menu from a synthetic in-page click. The checks therefore try, in order:
 2. a control whose `aria-label` reads `设置` / `Settings`;
 3. the account menu, for older builds.
 
-If a future build moves the entry again, extend the ladder in all four checks:
-`boot-check`, `nav-check`, `nav-dup-check`, `metadata-check`,
-`orphan-path-check`.
+If a future build moves the entry again, extend the ladder in every check that
+uses it (for example `boot-check`, `nav-check`, `nav-dup-check`,
+`metadata-check`, `orphan-path-check`).
 
 ## `metadata-check.mjs` — real browser, display metadata
 

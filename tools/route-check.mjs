@@ -152,7 +152,11 @@ try {
   check('does not modify anything', existsSync(archivedDir));
 
   const badId = await call('inspect', { sessionId: '../../etc' });
-  check('a malformed id rides the success envelope as a business failure', badId.ok === true && badId.value.ok === false, JSON.stringify(badId));
+  check(
+    'a path-like id is treated literally without escaping the home',
+    badId.ok === true && badId.value.ok === true && badId.value.dirs === 0 && badId.value.cache === 0,
+    JSON.stringify(badId),
+  );
 
   console.log('\nfile cleanup endpoints');
   const staged = join(home, 'attachments', 'v1', 'tmp', 'old-upload');
