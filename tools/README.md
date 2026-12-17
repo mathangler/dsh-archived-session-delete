@@ -55,9 +55,11 @@ spill root, opens the plugin's sidebar page, and drives the real cleanup view:
 the shared Sessions / File cleanup switch, each category's Scan preview and
 expanded details, selecting all categories, the confirmation step, Delete,
 automatic re-scan, result summary, deletion of the fixtures, and preservation of
-fresh within-grace objects. It also checks that the Sessions view is untouched
+fresh within-grace objects. It also asserts the footer danger button keeps the
+exact same rectangle across arming, cancelling and re-arming, and that the result
+notice is rendered after the footer. It checks that the Sessions view is untouched
 and that Settings renders the same switch. Finally it removes any fixture the
-Check left behind.
+check left behind.
 
 ```bash
 node tools/cleanup-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" "<dshHome>" "<spillRoot>"

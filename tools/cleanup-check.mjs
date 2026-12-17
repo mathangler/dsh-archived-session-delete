@@ -248,21 +248,49 @@ for (const category of ['spill', 'projcache', 'attachments', 'staging']) {
   await evaluate(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="${category}"]'); card.querySelector('input[type="checkbox"]').click(); })()`);
   await settle(100);
 }
-const armedLabel = await evaluate(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b ? b.textContent.trim() : null; })()`);
-check('the footer shows the selected-category count', armedLabel === '删除所选（4 类）', String(armedLabel));
+/** Label and viewport rectangle of the footer's danger button. */
+async function primaryState() {
+  return JSON.parse(await evaluate(`(() => {
+    const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger');
+    if (!b) return JSON.stringify({ exists: false });
+    const r = b.getBoundingClientRect();
+    return JSON.stringify({ exists: true, label: b.textContent.trim(), x: r.x, y: r.y, width: r.width, height: r.height, disabled: b.disabled });
+  })()`));
+}
+function sameRect(a, b) {
+  return Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01
+    && Math.abs(a.width - b.width) < 0.01 && Math.abs(a.height - b.height) < 0.01;
+}
+
+const beforeArm = await primaryState();
+check('the footer shows the selected-category count', beforeArm.exists && beforeArm.label === '删除所选（4 类）', JSON.stringify(beforeArm));
 await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
-await waitFor(`document.querySelector('.asdel-clean-confirm') !== null`, 2000, 'confirmation prompt');
-const confirmText = await evaluate(`document.querySelector('.asdel-clean-confirm span').textContent`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); const m = document.querySelector('.asdel-clean-message'); return b && b.textContent.trim() === '确认删除所选' && m && /不可恢复/.test(m.textContent); })()`, 2000, 'confirmation prompt');
+const armedState = await primaryState();
+const confirmText = await evaluate(`document.querySelector('.asdel-clean-message').textContent`);
 check('the confirmation says the delete is permanent', /不可恢复/.test(confirmText), confirmText);
-await evaluate(`(() => { const b = document.querySelector('.asdel-clean-confirm .asdel-btn-danger'); b.click(); })()`);
+check('arming the confirmation does not move or resize the danger button', sameRect(beforeArm, armedState), JSON.stringify({ beforeArm, armedState }));
+const cancelState = JSON.parse(await evaluate(`(() => { const b = document.querySelector('.asdel-clean-slot-cancel .asdel-btn'); return JSON.stringify({ exists: b !== null, label: b ? b.textContent.trim() : null }); })()`));
+check('the reserved cancel slot shows a Cancel button while armed', cancelState.exists === true && cancelState.label === '取消', JSON.stringify(cancelState));
+await evaluate(`document.querySelector('.asdel-clean-slot-cancel .asdel-btn').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '删除所选（4 类）'; })()`, 2000, 'cancel to disarm');
+const disarmedState = await primaryState();
+check('cancelling keeps the danger button in the same rectangle', sameRect(beforeArm, disarmedState), JSON.stringify({ beforeArm, disarmedState }));
+await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === '确认删除所选'; })()`, 2000, 'confirmation prompt again');
+check('re-arming still leaves the danger button in place', sameRect(beforeArm, await primaryState()));
+await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
 await waitFor(`(() => { const cards = [...document.querySelectorAll('.asdel-clean-card')]; return cards.length === 4 && cards.every((c) => { const b = c.querySelector('.asdel-clean-scan'); return b && /^(扫描|重新扫描)$/.test(b.textContent.trim()) && !/扫描中/.test(b.textContent); }); })() && document.querySelector('.asdel-clean-result') !== null`, 30000, 'cleanup completion and rescan');
 await settle(300);
 const result = JSON.parse(await evaluate(`(() => {
   const box = document.querySelector('.asdel-clean-result');
   const summaries = [...document.querySelectorAll('.asdel-clean-card')].map((c) => ({ cat: c.getAttribute('data-clean-category'), summary: c.querySelector('.asdel-clean-summary') ? c.querySelector('.asdel-clean-summary').textContent : null, blocked: c.querySelector('.asdel-clean-blocked') ? c.querySelector('.asdel-clean-blocked').textContent : null }));
-  return JSON.stringify({ text: box ? box.querySelector('.asdel-clean-result-text').textContent : null, ok: box ? box.classList.contains('asdel-clean-result-ok') : false, summaries });
+  const footer = document.querySelector('.asdel-clean-footer');
+  const afterFooter = box !== null && footer !== null && (footer.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  return JSON.stringify({ text: box ? box.querySelector('.asdel-clean-result-text').textContent : null, ok: box ? box.classList.contains('asdel-clean-result-ok') : false, summaries, afterFooter });
 })()`));
 check('the result summary reports four deleted items', result.text !== null && /已删除 4 项/.test(result.text) && result.ok === true, JSON.stringify(result));
+check('the result notice sits after the footer so its appearance cannot push the buttons', result.afterFooter === true, JSON.stringify(result));
 check('all categories were rescanned to empty', result.summaries.every((s) => s.summary === '没有发现可清理项'), JSON.stringify(result.summaries));
 check('deleted fixture files are gone', !existsSync(spillFile) && !existsSync(objectPath) && !existsSync(stagingOld) && !existsSync(pcOld));
 check('fresh objects inside the grace period survive', existsSync(freshPath) && existsSync(stagingFresh));

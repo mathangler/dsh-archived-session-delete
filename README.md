@@ -143,6 +143,12 @@ its count, total size and expandable details; tick the categories to clean, pres
 time** rather than trusting the preview, rescans automatically afterwards and
 keeps a result summary; failed items remain listed with a reason.
 
+The footer uses a fixed layout: the confirmation message occupies a permanently
+reserved line above fixed-width danger and cancel slots, so the button's position
+and size do not change from **Delete selected** to **Delete selected** confirmation
+or after cancelling and re-arming. The result notice is rendered after the footer
+and sticks to the bottom, so its appearance never pushes cards or buttons.
+
 | Category | Candidate rule | Notes |
 |---|---|---|
 | Orphan spill files | `<os.tmpdir()>/dsh-spill-*/session-<first 12 hex of sha256(session id)>/` matches no existing session directory or live session | Also scans a root configured on the live spill service; never removes the spill root itself; no age threshold |
