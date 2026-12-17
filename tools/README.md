@@ -20,8 +20,9 @@ directory is unlinked, never its target). It also drives all four `cleanupScan` 
 directories (including a configured spill root), orphan projection records,
 unreferenced attachments (log + live references, 24-hour grace, running-agent
 block, alias grouping, re-check at delete time) and expired staging files, plus
-fail-closed behaviour for unreadable logs. It asserts that no PowerShell transport
-has crept back into the module.
+fail-closed behaviour for unreadable logs. A multi-log case covers the parallel worker
+scan path and per-log cache invalidation after a log changes or a new session appears.
+It asserts that no PowerShell transport has crept back into the module.
 
 ```bash
 node tools/host-core-check.mjs

@@ -802,6 +802,67 @@ try {
       check('second scan is clean for ' + category, again.ok === true && again.count === 0, JSON.stringify(again));
     }
 
+    // --- parallel log scanning plus per-log cache invalidation --------------
+    console.log('\nfile cleanup (multi-log scan and cache)');
+    const multiHome = mkdtempSync(join(tmpdir(), 'asdel-cleanup-multi-'));
+    try {
+      const refDigests = [];
+      const multiLogs = [];
+      for (let index = 0; index < 6; index += 1) {
+        const id = 'session-88000000-0000-4000-8000-00000000000' + String(index);
+        const dir = join(multiHome, 'sessions', PROJECT, id);
+        mkdirSync(dir, { recursive: true });
+        const refDigest = digestOf('multi-ref-' + index);
+        refDigests.push(refDigest);
+        writeAt(join(multiHome, 'attachments', 'v1', 'objects', refDigest.slice(0, 2), refDigest), 'ref', true);
+        const text = headerLine(id, {})
+          + JSON.stringify({ data: { attachment: { attachmentId: 'sha256:' + refDigest } } }) + '\n';
+        const logPath = join(dir, 'session.v4.jsonl.zstd');
+        writeFileSync(logPath, zstdCompressSync(Buffer.from(text)));
+        multiLogs.push({ id: id, path: logPath, text: text });
+      }
+      const laterDigest = digestOf('multi-later-reference');
+      const laterPath = join(multiHome, 'attachments', 'v1', 'objects', laterDigest.slice(0, 2), laterDigest);
+      writeAt(laterPath, 'later', true);
+      const multiHandlers = createHandlers({ get: () => undefined }, { dshHome: multiHome, tmpdir: cleanupTmp });
+      const multiScan = await multiHandlers.cleanupScan({ category: 'attachments' });
+      check(
+        'multi-log scan uses the worker path and keeps every referenced digest',
+        multiScan.ok === true && multiScan.count === 1 && multiScan.items[0].key === laterDigest,
+        JSON.stringify(multiScan),
+      );
+      // Append a valid record that starts referencing the candidate. The log's
+      // size/mtime/ctime change, so its cache entry must be rescanned.
+      const updated = multiLogs[0].text
+        + JSON.stringify({ data: { attachment: { attachmentId: 'sha256:' + laterDigest } } }) + '\n';
+      writeFileSync(multiLogs[0].path, zstdCompressSync(Buffer.from(updated)));
+      const afterChange = await multiHandlers.cleanupScan({ category: 'attachments' });
+      check(
+        'a changed log invalidates its cached references',
+        afterChange.ok === true && afterChange.count === 0,
+        JSON.stringify(afterChange),
+      );
+      // A brand-new session log is scanned while unchanged logs come from cache.
+      const newId = 'session-88000000-0000-4000-8000-000000000099';
+      const newDir = join(multiHome, 'sessions', PROJECT, newId);
+      mkdirSync(newDir, { recursive: true });
+      const spareDigest = digestOf('multi-spare-reference');
+      const sparePath = join(multiHome, 'attachments', 'v1', 'objects', spareDigest.slice(0, 2), spareDigest);
+      writeAt(sparePath, 'spare', true);
+      writeFileSync(
+        join(newDir, 'session.v4.jsonl'),
+        headerLine(newId, {}) + JSON.stringify({ data: { attachment: { attachmentId: 'sha256:' + spareDigest } } }) + '\n',
+      );
+      const afterNew = await multiHandlers.cleanupScan({ category: 'attachments' });
+      check(
+        'a new log is scanned and its references are excluded',
+        afterNew.ok === true && afterNew.count === 0,
+        JSON.stringify(afterNew),
+      );
+    } finally {
+      rmSync(multiHome, { recursive: true, force: true });
+    }
+
     // --- fail-closed: an unreadable log blocks attachment cleanup -----------
     console.log('\nfile cleanup (fail closed)');
     const brokenHome = mkdtempSync(join(tmpdir(), 'asdel-cleanup-broken-'));

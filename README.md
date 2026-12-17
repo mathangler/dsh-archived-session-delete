@@ -150,10 +150,14 @@ keeps a result summary; failed items remain listed with a reason.
 | Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable; references and the 24-hour condition are re-checked at delete time |
 | Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file |
 
-Scanning unreferenced attachments decompresses and validates every surviving session log,
-so it can take several seconds on a large history. The running-agent check and readable
-live-session state cover only the current DSH host process; do not run attachment cleanup
-while several hosts share the same DSH home.
+Scanning unreferenced attachments decompresses and validates every uncached surviving
+session log. It uses a bounded worker pool (up to 8 workers, largest logs first, with an
+in-process sequential fallback when threads are unavailable); unchanged logs are cached
+in the host process by `size/mtime/ctime/inode`, while new or modified logs are rescanned
+and unreadable/unparseable logs are never cached. A cold scan can still take seconds on a
+large history; repeated scans are usually a few hundred milliseconds. The running-agent
+check and readable live-session state cover only the current DSH host process; do not run
+attachment cleanup while several hosts share the same DSH home.
 
 **Not included:** the derived request-image cache `cache/attachments/request-images/`
 (recorded in [TODO.md](TODO.md) for later evaluation), `dsh-subprocess-*` logs,
