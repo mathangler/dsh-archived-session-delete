@@ -139,7 +139,7 @@ const result = await send(
   {
     expression: `(() => {
       const boot = document.querySelector('[data-dsh-boot]');
-      const rows = [...document.querySelectorAll('button')].filter(b => /已归档会话|Archived sessions/.test(b.textContent || ''));
+      const rows = [...document.querySelectorAll('button')].filter(b => /归档管理|Archived sessions/.test(b.textContent || ''));
       return JSON.stringify({
         bootBanner: boot === null ? null : (boot.innerText || '').slice(0, 200),
         settingsTrigger: ${JSON.stringify('')} || null,

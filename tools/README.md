@@ -151,7 +151,7 @@ Opens Settings and reports the boot verdict plus every nav row carrying the
 Archived-sessions label: how many there are and their text.
 
 Use it after a DSH upgrade, or whenever the nav could regress. The expected
-result is **one** row reading `已归档会话` / `Archived sessions` with no `<ZWSP>`
+result is **one** row reading `归档管理` / `Archived sessions` with no `<ZWSP>`
 left. On DSH `0.1.7` the shipped page is gone, so a second row would mean a
 duplicate arrived from somewhere else. (The old zero-width marker and
 `data-asdel-nav` attribute were removed in 0.3.5 together with the client-side
@@ -189,7 +189,9 @@ the plugin label in the sidebar navigation, clicks it, and asserts the platform
 selected the panel (`aria-current="page"`), the main area shows the plugin's own
 page (heading, one-line hint, shared section body, search box, Scan button) and
 that an orphan scan from that page lands in its notice area without a page
-exception. Read-only apart from the scan.
+exception. It also asserts the entry's position — after 技能 and before
+用量统计 — in the sidebar panel list and again in the Settings navigation.
+Read-only apart from the scan.
 
 ```bash
 node tools/sidebar-check.mjs "http://127.0.0.1:3290/?token=<TOKEN>" "<chrome.exe>" [screenshot.png]

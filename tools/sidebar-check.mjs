@@ -98,7 +98,7 @@ const settle = (ms) => new Promise((r) => setTimeout(r, ms));
 
 console.log('sidebar entry check\n');
 
-const LABELS = ['已归档会话', 'Archived sessions'];
+const LABELS = ['归档管理', 'Archived sessions'];
 
 // 1. The panel-list row. The sidebar renders each entry as a button whose
 //    aria-label is the row label, inside the sidebar's panel navigation.
@@ -133,6 +133,18 @@ check(
   entryInfo.iconSymbol[0] === 'dsw-icon-archive-outline-medium' && entryInfo.iconHref[0] === '#dsw-icon-archive-outline-medium',
   JSON.stringify({ icon: entryInfo.iconSymbol, href: entryInfo.iconHref }),
 );
+{
+  const labels = entryInfo.siblings.map((l) => String(l || '').trim());
+  const pos = (name) => labels.findIndex((l) => l === name);
+  const ours = labels.findIndex((l) => LABELS.indexOf(l) !== -1);
+  const skillsAt = pos('技能');
+  const tokenAt = pos('用量统计');
+  check(
+    'the sidebar entry sits after 技能 and before 用量统计',
+    skillsAt !== -1 && tokenAt !== -1 && ours > skillsAt && ours < tokenAt,
+    JSON.stringify({ ours, skillsAt, tokenAt, labels }),
+  );
+}
 
 // 2. Click it: the platform selects the panel and renders the main-slot page.
 const clicked = await evaluate(`(() => {
@@ -169,7 +181,7 @@ const pageInfo = JSON.parse(page);
 console.log('  page: ' + JSON.stringify(pageInfo));
 check('the panel is selected (aria-current=page)', pageInfo.current === 'page', String(pageInfo.current));
 check('the main area shows the plugin page', pageInfo.page === true);
-check('the page has its own heading', pageInfo.title === (pageInfo.title && /^(已归档会话|Archived sessions)$/.test(pageInfo.title) ? pageInfo.title : null), String(pageInfo.title));
+check('the page has its own heading', pageInfo.title === (pageInfo.title && /^(归档管理|Archived sessions)$/.test(pageInfo.title) ? pageInfo.title : null), String(pageInfo.title));
 check('the page carries the one-line hint', typeof pageInfo.hint === 'string' && pageInfo.hint.length > 0, String(pageInfo.hint));
 check('the page renders the shared section body', pageInfo.hasSection === true);
 check('the page has the search box', pageInfo.hasSearch === true);
@@ -196,6 +208,21 @@ const notice = await evaluate(`(() => {
 console.log('  notice after scan: ' + JSON.stringify(notice));
 check('the scan produced a notice on the page', typeof notice === 'string' && notice.length > 0, String(notice));
 check('the scan did not fail', typeof notice === 'string' && !/失败|failed/i.test(notice), String(notice));
+
+// 4. The Settings dialog uses the same order contract for its own nav row.
+const shortcut = { key: ',', code: 'Comma', windowsVirtualKeyCode: 188, nativeVirtualKeyCode: 188, modifiers: 3 };
+await send('Input.dispatchKeyEvent', { type: 'keyDown', ...shortcut }, session);
+await send('Input.dispatchKeyEvent', { type: 'keyUp', ...shortcut }, session);
+await settle(2600);
+const settingsOrder = JSON.parse(await evaluate(`(() => {
+  const norm = (s) => String(s || '').replace(/\\u200b/g, '').trim();
+  const cells = [...document.querySelectorAll('[class*="navCell"]')].map((c) => norm(c.textContent));
+  const pos = (name) => cells.findIndex((t) => t === name);
+  const ours = cells.findIndex((t) => ${JSON.stringify(LABELS)}.indexOf(t) !== -1);
+  return JSON.stringify({ cells, ours, skillsAt: pos('技能'), tokenAt: pos('用量统计'), ok: pos('技能') !== -1 && pos('用量统计') !== -1 && ours > pos('技能') && ours < pos('用量统计') });
+})()`));
+console.log('  settings nav order: ' + JSON.stringify(settingsOrder.cells));
+check('the Settings nav row sits after 技能 and before 用量统计', settingsOrder.ok === true, JSON.stringify(settingsOrder));
 
 check('no page exception was thrown', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
 

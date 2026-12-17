@@ -164,7 +164,10 @@ async function waitForTitle(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const seen = await evaluate(
-      `(document.body.innerText || '').indexOf('已归档会话删除') !== -1 || (document.body.innerText || '').indexOf('Archived Session Delete') !== -1`,
+      // The sidebar panel row also carries the title now, so wait for the
+      // plugin row's DESCRIPTION: it only appears once the inventory loaded.
+      `(document.body.innerText || '').indexOf('为每个已归档会话增加永久删除按钮') !== -1
+       || (document.body.innerText || '').indexOf('Adds a permanent Delete action') !== -1`,
     );
     if (seen) return true;
     if (Date.now() >= deadline) return false;
@@ -186,7 +189,7 @@ const report = await evaluate(`(() => {
     const text = (el.textContent || '').trim();
     if (text === '') continue;
     if (text.indexOf(${JSON.stringify(target)}) === -1
-      && !/已归档会话删除|Archived Session Delete/.test(text)) continue;
+      && !/归档管理|Archived sessions/.test(text)) continue;
     hits.push(text.slice(0, 160));
   }
   const all = document.body.innerText || '';
@@ -195,15 +198,23 @@ const report = await evaluate(`(() => {
   // Reported rather than assumed, because an <svg> anywhere on the page would
   // prove nothing (the shell's own nav icons are svgs too).
   const icon = (() => {
-    const titles = ['已归档会话删除', 'Archived Session Delete'];
-    const leaf = [...document.querySelectorAll('*')].find(
+    const titles = ['归档管理', 'Archived sessions'];
+    const candidates = [...document.querySelectorAll('*')].filter(
       (el) => el.children.length === 0 && titles.indexOf((el.textContent || '').trim()) !== -1,
     );
-    if (!leaf) return { found: false };
-    // Walk up to the SMALLEST ancestor that already carries an image, so the
-    // sample is this row rather than a group of sibling rows.
-    let box = leaf;
-    while (box.parentElement && box.querySelectorAll('img, svg').length === 0) box = box.parentElement;
+    // The sidebar panel row carries the same title text, so pick the candidate
+    // whose row actually has the plugin card's small icon <img> (36px), not the
+    // first match in document order and not an ancestor that merely contains the
+    // account avatar once the climb reaches the app shell.
+    let box = null;
+    for (const el of candidates) {
+      let b = el;
+      // Climb until the smallest ancestor that carries the plugin card's <img>;
+      // an svg in between (e.g. a row control) must not stop the climb.
+      while (b.parentElement && b.querySelectorAll('img').length === 0) b = b.parentElement;
+      if ([...b.querySelectorAll('img')].some((im) => im.naturalWidth > 0 && im.naturalWidth <= 80)) { box = b; break; }
+    }
+    if (box === null) return { found: false, candidates: candidates.length };
     const imgs = [...box.querySelectorAll('img')].map((im) => {
       const src = String(im.getAttribute('src') || '');
       const at = src.indexOf('base64,');
@@ -215,7 +226,7 @@ const report = await evaluate(`(() => {
         svgChars: decoded.length,
         // The generic fallback artwork is an image too, so "an image loaded"
         // proves nothing. Our own SVG carries this unique aria-label.
-        isOurs: decoded.indexOf('Archived session delete') !== -1,
+        isOurs: decoded.indexOf('Archived sessions') !== -1,
       };
     });
     return {
@@ -230,8 +241,8 @@ const report = await evaluate(`(() => {
     hits,
     icon,
     sample: all.replace(/\\n{2,}/g, '\\n').slice(0, 2200),
-    seesZhTitle: all.indexOf('已归档会话删除') !== -1,
-    seesEnTitle: all.indexOf('Archived Session Delete') !== -1,
+    seesZhTitle: all.indexOf('归档管理') !== -1,
+    seesEnTitle: all.indexOf('Archived sessions') !== -1,
     seesZhDesc: all.indexOf('为每个已归档会话增加永久删除按钮') !== -1,
     seesEnDesc: all.indexOf('Adds a permanent Delete action') !== -1,
     seesPackageName: all.indexOf(${JSON.stringify(target)}) !== -1,

@@ -131,7 +131,7 @@ async function waitForCell(ms) {
   const end = Date.now() + ms;
   for (;;) {
     const n = await evaluate(`[...document.querySelectorAll('[class*="navCell"]')]
-      .filter((n) => (n.textContent || '').indexOf('已归档') !== -1 || (n.textContent || '').indexOf('Archived') !== -1).length`);
+      .filter((n) => (n.textContent || '').indexOf('归档管理') !== -1 || (n.textContent || '').indexOf('Archived') !== -1).length`);
     if (n > 0) return n;
     if (Date.now() >= end) return 0;
     await settle(600);
@@ -142,14 +142,14 @@ await waitForCell(15000);
 const report = await evaluate(`(() => {
   const norm = (s) => String(s || '').replace(/\\u200b/g, '');
   const cells = [...document.querySelectorAll('[class*="navCell"]')].filter(
-    (n) => norm(n.textContent).indexOf('已归档') !== -1 || norm(n.textContent).indexOf('Archived') !== -1,
+    (n) => norm(n.textContent).indexOf('归档管理') !== -1 || norm(n.textContent).indexOf('Archived') !== -1,
   );
   const rows = cells.map((cell) => {
     const text = norm(cell.textContent).trim();
     const icon = cell.querySelector('[class*="navIcon"]');
     const labelNode = cell.querySelector('[class*="navLabel"]');
     const labelText = norm(labelNode ? labelNode.textContent : '').trim();
-    const needle = /已归档/.test(text) ? '已归档会话' : 'Archived sessions';
+    const needle = /归档管理/.test(text) ? '归档管理' : 'Archived sessions';
     const occurrences = text.split(needle).length - 1;
     return {
       text,

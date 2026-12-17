@@ -250,10 +250,10 @@ await evaluate(
   session,
     `(() => {
        // Exact label, not a substring: a conversation whose title contains
-       // "已归档会话" is also a button, and a substring match clicked the sidebar
+       // "归档管理" is also a button, and a substring match clicked the sidebar
        // session instead of the Settings nav row.
        const norm = (s) => String(s || '').replace(/\\u200b/g, '').trim();
-       const labels = ['已归档会话', 'Archived sessions'];
+       const labels = ['归档管理', 'Archived sessions'];
        const row = [...document.querySelectorAll('button')].find((b) => labels.indexOf(norm(b.textContent)) !== -1);
        if (row) row.click();
        return row ? 'ok' : 'no-nav-row';

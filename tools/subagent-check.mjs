@@ -200,7 +200,7 @@ try {
   // Open the plugin's page in the Settings nav.
   await evaluate(`(() => {
     const row = [...document.querySelectorAll('button')]
-      .find((b) => (b.textContent || '').trim() === '已归档会话');
+      .find((b) => (b.textContent || '').trim() === '归档管理');
     if (row) row.click();
     return !!row;
   })()`);
@@ -269,4 +269,3 @@ try {
 }
 
 process.exit(failures === 0 ? 0 : 1);
-
