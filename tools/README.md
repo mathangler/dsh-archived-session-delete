@@ -182,6 +182,19 @@ in the rendered label.
 Verified to be discriminating — on the pre-fix `lib/client.js` it reports
 `text="已归档会话已归档会话" occurrences=2 iconSvg=false` and fails two checks.
 
+## `sidebar-check.mjs` — real browser, left-sidebar entry
+
+Drives the plugin's left-sidebar entry: it finds the panel-list button carrying
+the plugin label in the sidebar navigation, clicks it, and asserts the platform
+selected the panel (`aria-current="page"`), the main area shows the plugin's own
+page (heading, one-line hint, shared section body, search box, Scan button) and
+that an orphan scan from that page lands in its notice area without a page
+exception. Read-only apart from the scan.
+
+```bash
+node tools/sidebar-check.mjs "http://127.0.0.1:3290/?token=<TOKEN>" "<chrome.exe>" [screenshot.png]
+```
+
 ## Opening Settings in the browser checks
 
 Every browser check must first open Settings, and that entry point has moved

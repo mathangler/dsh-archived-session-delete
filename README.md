@@ -64,6 +64,13 @@ deleted** — uninstalling does not bring them back.
 
 ## Usage
 
+The page is reachable from two places: the **Archived sessions** section in
+Settings, and an entry in the **left sidebar's panel list** (the same archive
+icon the Settings navigation uses, after the shipped panels at `order: 40`). Both open the same page; the sidebar
+one renders it as a full main-area page with its own heading and one-line hint.
+The entry carries no badge and never scans on its own, and the page starts fresh
+each time it is opened from the sidebar.
+
 Each archived row offers **Unarchive** and **Delete**. Delete asks for an
 in-row confirmation first: the confirm and cancel buttons occupy the same two
 fixed-width slots as the buttons they replace, so the pointer target does not
