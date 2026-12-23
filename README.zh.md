@@ -134,7 +134,7 @@ dsh plugin --profile web remove dsh-archived-session-delete
 |---|---|---|
 | 无主溢写临时文件 | 仅当前宿主 live `spillStore` 服务暴露的溢写根目录下的 `session-<sha256(会话 id) 前 12 位>/`，且不匹配任何现存会话目录或当前 live session | 共享系统临时目录中的 `dsh-spill-*` 没有 home/进程归属标记，无法证明归属的目录不删除（交给 DSH 自己的启动清扫），避免误删另一个 DSH home 的活跃会话临时文件；不删除根目录本身；不设年龄门槛 |
 | 无主投影缓存 | `storages/session_projcache/sessions/<id>.json*`，且 id 已无对应现存会话 | 通过 `storageDomain` 驱逐内存记录后再删文件；仍存在的会话不受影响 |
-| 无引用附件 | `attachments/v1/` 的 `objects/`、`file-objects/`、`files/` 中，不被任何现存会话日志（或可读到的 live 会话状态）引用，且最后修改超过 24 小时的对象 | 有运行中的 agent 时禁止扫描/删除；任一现存会话日志不可读、无法解析或含超过 3200 万字符的无换行单行时保守拒绝并报错；删除时重新验证引用与 24 小时条件 |
+| 无引用附件 | `attachments/v1/` 的 `objects/`、`file-objects/`、`files/` 中，不被任何现存会话日志（或可读到的 live 会话状态）引用，且最后修改超过 24 小时的对象 | 有运行中的 agent 时禁止扫描/删除；任一现存会话日志不可读、无法解析、含超过 3200 万字符的无换行单行，或属于本扫描无法读取的非 JSONL 持久化后端时保守拒绝并报错；删除时重新验证引用与 24 小时条件 |
 | 过期附件暂存文件 | `attachments/v1/tmp/` 中最后修改超过 24 小时的残留文件 | 正常上传结束后暂存会自行清理，此类别通常为空 |
 
 扫描「无引用附件」需要解压并校验全部未缓存的现存会话日志。实现使用有界 worker 线程池
@@ -181,9 +181,14 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
 
 - **索引剪除走活动注册表，而不是改文件。** 运行中的 Host 把 `workspace.json`
   握在内存里，下次变更会整文件回写，所以直接改文件会被静默还原。Host 半通过
-  `workspaceRegistry.unarchiveSession` 与 `Workspace.detachSession` 完成剪除。
-- **删除的几次写入有固定顺序**，而且这个顺序是必需的：
-  1. 解除工作区归属 → 2. 广播 `api-session/removed` → 3. 清除归档条目 → 4. 删除磁盘数据。
+  `workspaceRegistry.unarchiveSession` 与 `Workspace.detachSession` 完成剪除；现代注册表
+  的工作区归属查询使用 `workspaceRegistry.resolveBySession(id)`，旧版本回退为遍历
+  `registry.list()`。
+- **删除的几次写入有固定顺序**，而且这个顺序是必需的。现代运行时先通过原生删除历史
+  （live 会话先关闭写句柄并驱逐缓存），成功后才剪除索引；索引剪除内部仍依次为
+  1. 解除工作区归属 → 2. 广播 `api-session/removed` → 3. 清除归档条目（以及 pinned 条目）。
+  旧运行时则先删文件再执行同样的索引剪除。任一路径只要在历史删除前失败，都不会修改索引，
+  以便重试。
 
   有两个不同的陷阱决定了这个顺序。分组列表的显示条件是「属于某工作区 **且** 未归档」，
   但**未分组**那一栏的条件正相反（不属于任何工作区）——所以只解除归属不会隐藏它，
@@ -211,11 +216,20 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   保留，只作为「未来版本若恢复同名原生页面」时的廉价保险。旧版的重复导航行去重——一个
   零宽标记加上挂在整个页面上的 MutationObserver——已在 0.3.5 删除：既没有同桌的页面要
   退役，而且在设置页打开前，它会在每次 DOM 变化时扫描整页。
-- **血缘读取改为并发。** 每个会话一条头记录意味着一次 readdir 加一次小的流式（zstd）
-  读取，而孤儿扫描与 `inspect` 都需要全部读一遍。现在它们在一个有界工作池
-  （`SCAN_CONCURRENCY`）里跑，孤儿扫描还会把体积统计与血缘读取并行；在 131 个会话上
-  实测，`inspect` 从约 210ms 降到约 55ms，`orphans()` 从约 255ms 降到约 70ms。
-  父子索引也改为每次读到血缘时建一次，而不是每次 `descendantsOf` 调用都重建。
+- **血缘优先读取原生会话列表。** 在现代 DSH 运行时（具备 `SessionPersistence.capabilities`
+  与 `reserveDeletion`）中，`sessionPersistence.list()` 提供规范化后的逻辑 header
+  （`origin`、`parentSession` 等），无需逐个解析健康日志。每次扫描仍会做磁盘目录盘点，
+  只对原生列表遗漏的会话补读原始 header；因此不可读或损坏的日志仍会被保守扣留，
+  绝不会升级为根孤儿。旧运行时继续使用有界并发的原始 header 读取
+  （`SCAN_CONCURRENCY`）。父子索引每次血缘读取只构建一次。
+- **会话历史通过 `SessionPersistence.reserveDeletion` 删除。** 现代运行时由原生后端获取
+  跨进程写锁、校验磁盘 header 身份，并在 JSONL 层把会话目录重命名为删除残留后再移除。
+  `capabilities().delete` 为 false 的后端（例如 SQLite）会在任何文件或索引修改前被拒绝。
+  插件保留自己的编排：运行中检查、子会话级联、投影缓存驱逐、工作区/pin/归档索引清理与
+  移除公告。对 live 会话会先请出内存条目以关闭写句柄，短暂重试预留，并在
+  `session/disposed` 后清扫可能再次写出的缓存残留。原生 `~deleting-*` 残留目录会被
+  严格清理跳过，留给后端下次列举时清扫。没有该接口的旧运行时（早于 `0.3.0-rc.4`）
+  自动回退到原有直接文件删除逻辑。
 - **传输。** 通过 `connection.rpc.handle` 注册单个 RPC 通道（`/archived-session-delete`），
   与随附的 Timeline 插件用的是同一套接口。挂载、Host/Origin 来源校验、浏览器凭据校验、JSON 信封
   与 `rpcId` 关联都由平台的 Connection 服务负责，插件只保留属于自己的部分：**仅限 owner** 的准入
@@ -229,8 +243,10 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   投影缓存在 `session/disposed` 时会无条件重写检查点，JSONL 持久化提供方也会关闭写入器并做最后一次
   drain。两者都可能把刚删掉的东西重建出来，因此删除在忘记会话之后会重新检查并清扫残留，而不是盲信第一遍。
   不在实时表中的会话不会触发这一步。
-- **本插件读取的磁盘布局是 JSONL 那种。** 会话目录与日志头是血缘关系的权威来源；如果某个 profile
-  换成数据库持久化提供方，归档列表仍然可用，但孤儿扫描将没有可枚举的对象。
+- **本插件读取的磁盘布局是 JSONL 那种。** 会话目录和日志头仍是血缘回退来源，也是原始日志
+  扫描的保守盘点依据。使用非 JSONL 持久化后端的 profile 仍可加载并使用归档列表，但
+  `capabilities().delete` 为 false 时会明确拒绝删除会话；附件清理也会拒绝，因为它的原始日志
+  扫描无法验证仅存在于数据库中的引用。
 - **投影缓存通过它所属的 domain 清除，而不是去删那个文件。** `session_projcache` 是
   **写回式（write-behind）**存储：记录活在 storage domain 的内存表里，`<id>.json` 只是
   它的持久化镜像。只删文件会留下内存记录，于是下一次写回——5 秒检查点、`turn/end`，甚至

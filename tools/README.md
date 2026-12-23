@@ -31,6 +31,14 @@ ids such as `:`/`~`/Unicode map to DSH's on-disk `~XXXX` segments). It asserts
 that running sessions and running descendants refuse deletion before any
 mutation, a failed cascade stops before touching ancestors/indexes, and corrupt
 or missing child headers are withheld rather than offered as root orphans. It
+covers the modern native paths: `SessionPersistence.reserveDeletion` success for
+a parent/subagent cascade, `capabilities().delete === false` refusal,
+cold write-lock conflict, live-session detach + writer-close retry, delete
+rejection with reservation release, legacy fallback when `reserveDeletion` is
+absent, `~deleting-*` residue skipping, native `sessionPersistence.list()`
+lineage (including sessions omitted by the native list), direct
+`workspaceRegistry.resolveBySession()` lookup, and fail-closed guards for
+non-JSONL persistence in attachment/projection-cache cleanup. It
 also drives all four `cleanupScan`/`cleanupDelete` categories: orphan spill
 directories under the **active `spillStore` root only** (unproven default/foreign
 roots stay untouched), orphan projection records (including byte accounting when

@@ -164,7 +164,7 @@ or superseded, matching the Sessions cleanup notice behaviour.
 |---|---|---|
 | Orphan spill files | `session-<first 12 hex of sha256(session id)>/` under the **current live `spillStore` root only**, and matching no existing session directory or live session | `dsh-spill-*` roots in the shared OS temp directory carry no home/process ownership marker, so unknown roots are left to DSH's own age sweep instead of risking another DSH home's live spill data; never removes the spill root itself; no age threshold |
 | Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts the in-memory record through `storageDomain` before removing files; surviving sessions are untouched |
-| Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable or contains a newline-free line over 32M characters; references and the 24-hour condition are re-checked at delete time |
+| Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable, contains a newline-free line over 32M characters, or belongs to a non-JSONL persistence backend this scan cannot read; references and the 24-hour condition are re-checked at delete time |
 | Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file |
 
 Scanning unreferenced attachments decompresses and validates every uncached surviving
@@ -222,10 +222,16 @@ waits for `connection`.
 - **Index pruning goes through the live registry**, not the file. The running
   Host holds `workspace.json` in memory and rewrites it wholesale on its next
   mutation, so editing that file is silently reverted. The host half prunes via
-  `workspaceRegistry.unarchiveSession` and `Workspace.detachSession`.
-- **The delete writes happen in a specific order**, and it is load-bearing:
-  1. detach from Workspace accounting, 2. announce `api-session/removed`,
-  3. clear the archive entry, 4. remove the data.
+  `workspaceRegistry.unarchiveSession` and `Workspace.detachSession`; workspace
+  lookups use `workspaceRegistry.resolveBySession(id)` on modern registries and
+  fall back to walking `registry.list()` on older ones.
+- **The delete writes are ordered, and it is load-bearing.** On modern runtimes
+  the native history deletion happens first (after detaching a live writer and
+  evicting the cache); only after it succeeds are indexes pruned. Index pruning
+  itself remains: 1. detach from Workspace accounting, 2. announce
+  `api-session/removed`, 3. clear the archive entry (and pinned entry). On the
+  legacy path files are removed before the same index pruning. On either path a
+  failure before history deletion leaves indexes untouched for retry.
 
   Two separate traps explain it. The grouped list shows a session when a
   workspace owns it *and* it is not archived — but the **ungrouped** bucket keys
@@ -266,13 +272,28 @@ waits for `connection`.
   the row was found — was removed in 0.3.5: with no sibling page there was
   nothing to retire, and the observer cost a full-document query on every
   mutation while Settings had not been opened yet.
-- **Lineage reads are pooled.** One header per session means a readdir plus a
-  small streamed (zstd) read, and both the orphan scan and `inspect` need all of
-  them. They now run in a bounded worker pool (`SCAN_CONCURRENCY`), and the scan
-  runs the sizing pass and the lineage read together; measured on 131 sessions
-  this cut `inspect` from ~210 ms to ~55 ms and `orphans()` from ~255 ms to
-  ~70 ms. The parent→child index is built once per lineage read instead of once
-  per `descendantsOf` call.
+- **Lineage prefers the native session listing.** On modern DSH runtimes
+  (`SessionPersistence.capabilities` + `reserveDeletion`) `sessionPersistence.list()`
+  supplies the normalized logical headers (`origin`, `parentSession`, …), so the
+  plugin does not have to parse every healthy log itself. The disk directory
+  census still runs for every scan and raw headers are read only for sessions the
+  native listing omitted; an unreadable/corrupt log is therefore still withheld,
+  never promoted to a root orphan. Older runtimes keep the pooled raw-header
+  reader (`SCAN_CONCURRENCY`). The parent→child index is built once per lineage
+  read instead of once per `descendantsOf` call.
+- **Session history deletion goes through `SessionPersistence.reserveDeletion`.**
+  On modern runtimes the native backend takes the cross-process write lock,
+  checks the stored header identity, renames the session directory to deletion
+  residue at the JSONL layer and removes it. A backend whose `capabilities().delete`
+  is false (for example SQLite) is refused before any file or index changes. The
+  plugin keeps orchestration: running-agent refusal, subagent cascade, projection
+  cache eviction, workspace/pin/archive pruning and the removal announcement.
+  For a live session the plugin first detaches its live-store entry so the
+  disposed writer closes, retries the reservation briefly, and sweeps cache
+  residue that `session/disposed` may write again. Native `~deleting-*` residue
+  directories are skipped by strict cleanup and left for the backend's next
+  listing to sweep. Pre-`0.3.0-rc.4` runtimes without this API fall back to the
+  previous direct-filesystem deletion.
 - **Transport.** One RPC channel (`/archived-session-delete`) registered with
   `connection.rpc.handle`, the same seam the shipped Timeline plugin uses. The
   platform's Connection service owns the mount, the Host/Origin authority check,
@@ -295,9 +316,11 @@ waits for `connection`.
   removed, so the delete re-checks and sweeps the residue instead of trusting
   the first pass. Sessions that were not live skip it entirely.
 - **The on-disk layout this plugin reads is the JSONL one.** Session directories
-  and their log headers are the authoritative lineage source; a profile that swaps
-  in a database-backed persistence provider keeps the archived list working but
-  would leave the orphan scan with nothing to enumerate.
+  and their log headers remain the fallback lineage source and the fail-closed
+  census for raw log scanning. A profile with a non-JSONL persistence backend can
+  still load and use the archived list, but session deletion is explicitly
+  refused when `capabilities().delete` is false, and attachment cleanup is refused
+  because its raw scan cannot verify references stored only in a database.
 - **The projection cache is evicted through its owning domain, not by deleting
   its file.** `session_projcache` is a *write-behind* store: the record lives in
   the storage domain's in-memory table and `<id>.json` is only its durable

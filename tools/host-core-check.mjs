@@ -1225,6 +1225,390 @@ try {
   } finally {
     rmSync(cacheBytesHome, { recursive: true, force: true });
   }
+
+  // --- P0: native SessionPersistence.reserveDeletion -------------------------
+  console.log('\nnative session deletion');
+  const nativePlant = (root, id, extra) => {
+    const dir = join(root, 'sessions', PROJECT, id);
+    mkdirSync(join(dir, 'sub'), { recursive: true });
+    writeFileSync(join(dir, 'session.v4.jsonl'), headerLine(id, extra || {}) + 'payload\n');
+    const cacheDir = join(root, 'storages', 'session_projcache', 'sessions');
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(join(cacheDir, id + '.json'), '{"cached":true}');
+    return dir;
+  };
+  const alreadyOwned = (id) => {
+    const error = new Error('session "' + id + '" is already owned by an active write handle');
+    error.name = 'SessionAlreadyOwnedError';
+    return error;
+  };
+
+  // Success: parent + subagent child, direct workspace lookup, archive/pin.
+  const nativeSuccessHome = mkdtempSync(join(tmpdir(), 'asdel-native-ok-'));
+  try {
+    const NATIVE_PARENT = 'session-96000000-0000-4000-8000-000000000001';
+    const NATIVE_CHILD = 'session-96000000-0000-4000-8000-000000000002';
+    const parentDir = nativePlant(nativeSuccessHome, NATIVE_PARENT);
+    const childDir = nativePlant(nativeSuccessHome, NATIVE_CHILD, { origin: 'subagent', parentSession: NATIVE_PARENT });
+    const directWorkspace = {
+      title: 'direct workspace',
+      sessionIds: [NATIVE_PARENT, NATIVE_CHILD],
+      async detachSession(id) {
+        const at = this.sessionIds.indexOf(id);
+        if (at !== -1) this.sessionIds.splice(at, 1);
+      },
+    };
+    const directRegistry = {
+      archivedSessionIds: [NATIVE_PARENT],
+      pinnedSessionIds: [NATIVE_PARENT],
+      list() { return []; },
+      resolveBySession(id) { return id === NATIVE_PARENT || id === NATIVE_CHILD ? directWorkspace : undefined; },
+      async unarchiveSession(id) {
+        const at = this.archivedSessionIds.indexOf(id);
+        if (at !== -1) this.archivedSessionIds.splice(at, 1);
+      },
+      async unpinSession(id) {
+        const at = this.pinnedSessionIds.indexOf(id);
+        if (at !== -1) this.pinnedSessionIds.splice(at, 1);
+      },
+    };
+    const nativeCalls = { reserve: [], delete: [], release: [] };
+    const nativeAnnounced = [];
+    const nativePersistenceOk = {
+      async capabilities() { return { delete: true }; },
+      async list() {
+        return [
+          { header: { id: NATIVE_PARENT } },
+          { header: { id: NATIVE_CHILD, origin: 'subagent', parentSession: NATIVE_PARENT } },
+        ];
+      },
+      async reserveDeletion(id) {
+        nativeCalls.reserve.push(id);
+        return {
+          async delete() {
+            nativeCalls.delete.push(id);
+            rmSync(id === NATIVE_PARENT ? parentDir : childDir, { recursive: true, force: true });
+          },
+          async release() { nativeCalls.release.push(id); },
+        };
+      },
+    };
+    const nativeRecords = new Map([[NATIVE_PARENT, {}], [NATIVE_CHILD, {}]]);
+    const nativeOkHandlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return nativePersistenceOk;
+          if (name === 'workspaceRegistry') return directRegistry;
+          if (name === 'storageDomain') return fakeStorageDomain(nativeRecords);
+          return undefined;
+        },
+      },
+      { dshHome: nativeSuccessHome, emitRemoved: (id) => nativeAnnounced.push(id) },
+    );
+    const nativeInspect = await nativeOkHandlers.inspect({ sessionId: NATIVE_PARENT });
+    check(
+      'workspace owners use resolveBySession on modern registries',
+      nativeInspect.ok === true && nativeInspect.owners.length === 1 && nativeInspect.owners[0] === 'direct workspace',
+      JSON.stringify(nativeInspect),
+    );
+    const nativeDeleted = await nativeOkHandlers.delete({ sessionId: NATIVE_PARENT });
+    check('native deletion succeeds for the whole subagent cascade', nativeDeleted.ok === true && nativeDeleted.deleted.length === 2, JSON.stringify(nativeDeleted));
+    check(
+      'every target was removed through reserveDeletion',
+      nativeCalls.delete.length === 2 && nativeCalls.delete[0] === NATIVE_CHILD && nativeCalls.delete[1] === NATIVE_PARENT
+        && nativeDeleted.steps.filter((s) => String(s).includes('sessionPersistence.reserveDeletion')).length === 2,
+      JSON.stringify({ calls: nativeCalls, steps: nativeDeleted.steps }),
+    );
+    check('native reservations are released', nativeCalls.release.length === 2, JSON.stringify(nativeCalls));
+    check('native-deleted session directories and cache records are gone', !existsSync(parentDir) && !existsSync(childDir) && nativeRecords.size === 0);
+    check(
+      'native deletion still prunes workspace, archive, pin and announcement state',
+      directWorkspace.sessionIds.length === 0 && directRegistry.archivedSessionIds.length === 0
+        && directRegistry.pinnedSessionIds.length === 0 && nativeAnnounced.length === 2,
+      JSON.stringify({ sessions: directWorkspace.sessionIds, archived: directRegistry.archivedSessionIds, pinned: directRegistry.pinnedSessionIds, announced: nativeAnnounced }),
+    );
+  } finally {
+    rmSync(nativeSuccessHome, { recursive: true, force: true });
+  }
+
+  // Capability false (SQLite-like): refuse before any mutation.
+  const nativeUnsupportedHome = mkdtempSync(join(tmpdir(), 'asdel-native-unsupported-'));
+  try {
+    const UNSUPPORTED = 'session-96000000-0000-4000-8000-000000000003';
+    const dir = nativePlant(nativeUnsupportedHome, UNSUPPORTED);
+    const reg = fakeRegistry([UNSUPPORTED], [{ title: 'keep', sessionIds: [UNSUPPORTED] }]);
+    const calls = { reserve: 0 };
+    const persistence = {
+      async capabilities() { return { delete: false }; },
+      async list() { return [{ header: { id: UNSUPPORTED } }]; },
+      async reserveDeletion() { calls.reserve += 1; throw new Error('must not be called'); },
+    };
+    const announced = [];
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          return undefined;
+        },
+      },
+      { dshHome: nativeUnsupportedHome, emitRemoved: (id) => announced.push(id) },
+    );
+    const outcome = await handlers.delete({ sessionId: UNSUPPORTED });
+    check('a backend with capabilities.delete=false is refused', outcome.ok === false && /unsupported/i.test(String(outcome.error)), JSON.stringify(outcome));
+    check(
+      'unsupported deletion mutates no files or indexes',
+      existsSync(dir) && existsSync(join(nativeUnsupportedHome, 'storages', 'session_projcache', 'sessions', UNSUPPORTED + '.json'))
+        && reg.archivedSessionIds.includes(UNSUPPORTED) && reg.list()[0].sessionIds.includes(UNSUPPORTED)
+        && calls.reserve === 0 && announced.length === 0,
+      JSON.stringify({ calls, archived: reg.archivedSessionIds, announced }),
+    );
+  } finally {
+    rmSync(nativeUnsupportedHome, { recursive: true, force: true });
+  }
+
+  // Cold session write-lock conflict: fail without touching data or indexes.
+  const nativeLockedHome = mkdtempSync(join(tmpdir(), 'asdel-native-locked-'));
+  try {
+    const LOCKED = 'session-96000000-0000-4000-8000-000000000004';
+    const dir = nativePlant(nativeLockedHome, LOCKED);
+    const reg = fakeRegistry([LOCKED], [{ title: 'locked', sessionIds: [LOCKED] }]);
+    const calls = { reserve: 0, delete: 0 };
+    const persistence = {
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: LOCKED } }]; },
+      async reserveDeletion(id) { calls.reserve += 1; throw alreadyOwned(id); },
+    };
+    const announced = [];
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          return undefined;
+        },
+      },
+      { dshHome: nativeLockedHome, emitRemoved: (id) => announced.push(id) },
+    );
+    const outcome = await handlers.delete({ sessionId: LOCKED });
+    check('a cross-process write lock refuses deletion', outcome.ok === false && /already owned|write handle/i.test(String(outcome.error)), JSON.stringify(outcome));
+    check(
+      'a lock refusal leaves files, cache, archive and workspace intact',
+      existsSync(dir) && existsSync(join(nativeLockedHome, 'storages', 'session_projcache', 'sessions', LOCKED + '.json'))
+        && reg.archivedSessionIds.includes(LOCKED) && reg.list()[0].sessionIds.includes(LOCKED)
+        && calls.reserve === 1 && calls.delete === 0 && announced.length === 0,
+      JSON.stringify({ calls, outcome, archived: reg.archivedSessionIds }),
+    );
+  } finally {
+    rmSync(nativeLockedHome, { recursive: true, force: true });
+  }
+
+  // Live session: detach once, wait for the disposed writer to close, then reserve.
+  const nativeLiveHome = mkdtempSync(join(tmpdir(), 'asdel-native-live-'));
+  try {
+    const LIVE_NATIVE = 'session-96000000-0000-4000-8000-000000000005';
+    const dir = nativePlant(nativeLiveHome, LIVE_NATIVE);
+    const cacheFile = join(nativeLiveHome, 'storages', 'session_projcache', 'sessions', LIVE_NATIVE + '.json');
+    const reg = fakeRegistry([LIVE_NATIVE], [{ title: 'live', sessionIds: [LIVE_NATIVE] }]);
+    let writerOpen = true;
+    let live = true;
+    const liveCalls = { reserve: 0, delete: 0 };
+    const liveStore = fakeSessionStore([LIVE_NATIVE], {
+      onDetach: () => {
+        live = false;
+        writerOpen = false;
+        // Models the projection cache write on session/disposed.
+        writeFileSync(cacheFile, '{"rewrittenOnDispose":true}');
+      },
+    });
+    const persistence = {
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: LIVE_NATIVE } }]; },
+      async reserveDeletion(id) {
+        liveCalls.reserve += 1;
+        if (writerOpen) throw alreadyOwned(id);
+        return {
+          async delete() {
+            liveCalls.delete += 1;
+            rmSync(dir, { recursive: true, force: true });
+          },
+          async release() {},
+        };
+      },
+    };
+    const records = new Map([[LIVE_NATIVE, {}]]);
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          if (name === 'sessions') return liveStore;
+          if (name === 'storageDomain') return fakeStorageDomain(records);
+          return undefined;
+        },
+      },
+      { dshHome: nativeLiveHome },
+    );
+    const outcome = await handlers.delete({ sessionId: LIVE_NATIVE });
+    check('a live session is detached, retried and deleted through the native reservation', outcome.ok === true && liveCalls.reserve >= 2 && liveCalls.delete === 1, JSON.stringify({ outcome, liveCalls }));
+    check('live native deletion records the writer-release detach step', outcome.steps.some((s) => String(s).includes('detached live session to release its persistence writer')), JSON.stringify(outcome.steps));
+    check('the disposed session writer and recreated cache residue are gone', !existsSync(dir) && liveStore.detached.includes(LIVE_NATIVE) && live === false && !existsSync(cacheFile));
+  } finally {
+    rmSync(nativeLiveHome, { recursive: true, force: true });
+  }
+
+  // Native delete rejection: release the reservation, leave history/indexes.
+  const nativeFailHome = mkdtempSync(join(tmpdir(), 'asdel-native-fail-'));
+  try {
+    const FAIL_NATIVE = 'session-96000000-0000-4000-8000-000000000006';
+    const dir = nativePlant(nativeFailHome, FAIL_NATIVE);
+    const reg = fakeRegistry([FAIL_NATIVE], [{ title: 'fail', sessionIds: [FAIL_NATIVE] }]);
+    const calls = { delete: 0, release: 0 };
+    const persistence = {
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: FAIL_NATIVE } }]; },
+      async reserveDeletion() {
+        return {
+          async delete() { calls.delete += 1; throw new Error('native rename failed'); },
+          async release() { calls.release += 1; },
+        };
+      },
+    };
+    const announced = [];
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          return undefined;
+        },
+      },
+      { dshHome: nativeFailHome, emitRemoved: (id) => announced.push(id) },
+    );
+    const outcome = await handlers.delete({ sessionId: FAIL_NATIVE });
+    check('a native delete error is reported', outcome.ok === false && /native session persistence deletion failed|native rename failed/i.test(String(outcome.error)), JSON.stringify(outcome));
+    check('a failed native delete releases its reservation', calls.delete === 1 && calls.release === 1, JSON.stringify(calls));
+    check(
+      'a failed native delete leaves the directory and indexes for retry',
+      existsSync(dir) && reg.archivedSessionIds.includes(FAIL_NATIVE) && reg.list()[0].sessionIds.includes(FAIL_NATIVE) && announced.length === 0,
+      JSON.stringify({ archived: reg.archivedSessionIds, announced }),
+    );
+  } finally {
+    rmSync(nativeFailHome, { recursive: true, force: true });
+  }
+
+  // Old runtime (list only, no capabilities/reserveDeletion): legacy fallback.
+  const legacyServiceHome = mkdtempSync(join(tmpdir(), 'asdel-legacy-service-'));
+  try {
+    const LEGACY = 'session-96000000-0000-4000-8000-000000000007';
+    const dir = nativePlant(legacyServiceHome, LEGACY);
+    const oldPersistence = {
+      async list() { return [{ header: { id: LEGACY } }]; },
+    };
+    const handlers = createHandlers(
+      { get: (name) => (name === 'sessionPersistence' ? oldPersistence : undefined) },
+      { dshHome: legacyServiceHome },
+    );
+    const outcome = await handlers.delete({ sessionId: LEGACY });
+    check(
+      'an older sessionPersistence without reserveDeletion falls back to legacy deletion',
+      outcome.ok === true && !existsSync(dir) && !outcome.steps.some((s) => String(s).includes('sessionPersistence.reserveDeletion')),
+      JSON.stringify(outcome),
+    );
+  } finally {
+    rmSync(legacyServiceHome, { recursive: true, force: true });
+  }
+
+  // Native JSONL deletion residue is skipped by conservative cleanup.
+  const residueHome = mkdtempSync(join(tmpdir(), 'asdel-residue-'));
+  try {
+    const residueDir = join(residueHome, 'sessions', PROJECT, 'session-96000000-0000-4000-8000-000000000008~deleting-abc123');
+    mkdirSync(residueDir, { recursive: true });
+    writeFileSync(join(residueDir, 'old-file.bin'), 'residue');
+    const handlers = createHandlers({ get: () => undefined }, { dshHome: residueHome });
+    const attachments = await handlers.cleanupScan({ category: 'attachments' });
+    check('native ~deleting- residue does not block conservative cleanup', attachments.ok === true, JSON.stringify(attachments));
+    check('the deletion residue is left for the native backend to sweep', existsSync(residueDir));
+  } finally {
+    rmSync(residueHome, { recursive: true, force: true });
+  }
+
+  // --- P1: native sessionPersistence.list() for healthy headers -------------
+  console.log('\nnative lineage listing');
+  const nativeLineageHome = mkdtempSync(join(tmpdir(), 'asdel-native-lineage-'));
+  try {
+    const NATIVE_PARENT_L = 'session-97000000-0000-4000-8000-000000000001';
+    const NATIVE_CHILD_L = 'session-97000000-0000-4000-8000-000000000002';
+    const CORRUPT_L = 'session-97000000-0000-4000-8000-000000000003';
+    mkdirSync(join(nativeLineageHome, 'sessions', PROJECT, NATIVE_PARENT_L), { recursive: true });
+    mkdirSync(join(nativeLineageHome, 'sessions', PROJECT, NATIVE_CHILD_L), { recursive: true });
+    mkdirSync(join(nativeLineageHome, 'sessions', PROJECT, CORRUPT_L), { recursive: true });
+    writeFileSync(join(nativeLineageHome, 'sessions', PROJECT, CORRUPT_L, 'session.v4.jsonl'), 'not valid json\n');
+    const modernPersistence = {
+      async capabilities() { return { delete: true }; },
+      async list() {
+        return [
+          { header: { id: NATIVE_PARENT_L } },
+          { header: { id: NATIVE_CHILD_L, origin: 'subagent', parentSession: NATIVE_PARENT_L } },
+        ];
+      },
+      async reserveDeletion() { throw new Error('not used'); },
+    };
+    const handlers = createHandlers(
+      { get: (name) => (name === 'sessionPersistence' ? modernPersistence : undefined) },
+      { dshHome: nativeLineageHome },
+    );
+    const scanned = await handlers.orphans();
+    check(
+      'modern sessionPersistence.list() provides healthy headers and lineage',
+      scanned.ok === true && scanned.lineage === 'persistence' && scanned.orphans.length === 1
+        && scanned.orphans[0].id === NATIVE_PARENT_L && scanned.withheld === 2,
+      JSON.stringify(scanned),
+    );
+    check('sessions omitted by the native list stay withheld', !scanned.orphans.some((item) => item.id === CORRUPT_L));
+  } finally {
+    rmSync(nativeLineageHome, { recursive: true, force: true });
+  }
+
+  // Non-JSONL persistence: attachment cleanup must fail closed, while the
+  // native session listing still protects projection-cache ids.
+  const nonJsonlHome = mkdtempSync(join(tmpdir(), 'asdel-nonjsonl-'));
+  try {
+    const DB_SESSION = 'sqlite-session-only';
+    const attachmentDigest = createHash('sha256').update('db-referenced-attachment').digest('hex');
+    const attachmentPath = join(nonJsonlHome, 'attachments', 'v1', 'objects', attachmentDigest.slice(0, 2), attachmentDigest);
+    mkdirSync(join(nonJsonlHome, 'attachments', 'v1', 'objects', attachmentDigest.slice(0, 2)), { recursive: true });
+    writeFileSync(attachmentPath, 'old attachment');
+    const oldTime = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    utimesSync(attachmentPath, oldTime, oldTime);
+    const cacheDir = join(nonJsonlHome, 'storages', 'session_projcache', 'sessions');
+    mkdirSync(cacheDir, { recursive: true });
+    const cachePath = join(cacheDir, DB_SESSION + '.json');
+    writeFileSync(cachePath, '{}');
+    const dbPersistence = {
+      async capabilities() { return { delete: false }; },
+      async list() { return [{ header: { id: DB_SESSION } }]; },
+      async reserveDeletion() { throw new Error('must not be called'); },
+    };
+    const handlers = createHandlers(
+      { get: (name) => (name === 'sessionPersistence' ? dbPersistence : undefined) },
+      { dshHome: nonJsonlHome },
+    );
+    const attachmentScan = await handlers.cleanupScan({ category: 'attachments' });
+    check(
+      'attachment cleanup fails closed when the persistence backend is not JSONL',
+      attachmentScan.ok === false && /persistence backend|JSONL layout/i.test(String(attachmentScan.error)) && existsSync(attachmentPath),
+      JSON.stringify(attachmentScan),
+    );
+    const projcacheScan = await handlers.cleanupScan({ category: 'projcache' });
+    check(
+      'native session ids protect non-JSONL projection-cache records from orphan cleanup',
+      projcacheScan.ok === true && projcacheScan.count === 0 && existsSync(cachePath),
+      JSON.stringify(projcacheScan),
+    );
+  } finally {
+    rmSync(nonJsonlHome, { recursive: true, force: true });
+  }
 } finally {
   rmSync(home, { recursive: true, force: true });
 }
