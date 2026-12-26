@@ -90,12 +90,13 @@ dsh plugin --profile web remove dsh-archived-session-delete
 | 索引条目 | `global.archivedSessionIds`、`tables.workspaces[*].sessionIds` |
 | 内存中的 store 条目 | 宿主内存里的会话 store，移除后刷新页面不再列出它 |
 
-只要有子会话，确认行就会写明「另删 N 个子会话」，成功提示里也会重复这个数字。
+只要有关联会话，确认行就会写明「另删 N 个关联会话」，成功提示里也会重复这个数字。
 
-**子会话不会被单独列出。** 一个会话是「根」当且仅当：它不是子会话，或者它的父会话
-已经不存在——而「是否存在」由父会话的**目录**判定，不是由它的日志能否读取判定。因此活
-会话的子会话永远不会被列出；而父会话已被删除的子会话本身会成为根，并标注为**子会话
-（主会话已不存在）**。列表只显示根；子会话随父会话一起删除。
+**子会话与侧边对话不会被单独列出。** 一个会话是「根」当且仅当：它的 `origin` 既不是
+`subagent` 也不是 `side`，或者它的父会话已经不存在——而「是否存在」由父会话的**目录**
+判定，不是由它的日志能否读取判定。因此活会话的关联子会话永远不会被列出；而父会话已被
+删除的 subagent 子会话本身会成为根，并标注为**子会话（主会话已不存在）**。列表只显示
+根；归属的关联会话随父会话一起删除。
 
 **孤儿会话**是磁盘上无工作区归属、无归档条目、**且自立成根**的会话目录。在 `0.3.0`
 之前，前两个条件就是全部定义，于是它匹配了家里**每一个**子会话——因为子会话从不被
@@ -103,8 +104,9 @@ dsh plugin --profile web remove dsh-archived-session-delete
 现在扫描会报告它扣留了多少个子会话。
 
 父子关系取自每个会话日志开头那条头部记录里的 `origin` 与 `parentSession`。只有标记为
-`origin: 'subagent'` 的记录才会继续上溯，这是平台自己的族谱规则：普通的 fork 即使保留
-了 `parentSession`，也是独立会话，绝不随被 fork 的会话一起删除。
+`origin: 'subagent'` 或 `origin: 'side'` 的记录才会继续上溯，与 DSH 原生删除集合规则一致：
+普通的 fork 或 `rewind` 子会话即使保留了 `parentSession`，也是独立会话，绝不随来源会话
+一起删除。
 
 如果完全读不到父子关系，扫描会**明确拒绝**而不是猜测——在这种破坏性列表上，「未知」
 绝不能被降级成「一切都是根」。单个会话也遵守同一原则：日志/头部无法读取的子会话会被
@@ -222,14 +224,17 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   只对原生列表遗漏的会话补读原始 header；因此不可读或损坏的日志仍会被保守扣留，
   绝不会升级为根孤儿。旧运行时继续使用有界并发的原始 header 读取
   （`SCAN_CONCURRENCY`）。父子索引每次血缘读取只构建一次。
-- **会话历史通过 `SessionPersistence.reserveDeletion` 删除。** 现代运行时由原生后端获取
-  跨进程写锁、校验磁盘 header 身份，并在 JSONL 层把会话目录重命名为删除残留后再移除。
-  `capabilities().delete` 为 false 的后端（例如 SQLite）会在任何文件或索引修改前被拒绝。
-  插件保留自己的编排：运行中检查、子会话级联、投影缓存驱逐、工作区/pin/归档索引清理与
-  移除公告。对 live 会话会先请出内存条目以关闭写句柄，短暂重试预留，并在
-  `session/disposed` 后清扫可能再次写出的缓存残留。原生 `~deleting-*` 残留目录会被
-  严格清理跳过，留给后端下次列举时清扫。没有该接口的旧运行时（早于 `0.3.0-rc.4`）
-  自动回退到原有直接文件删除逻辑。
+- **删除优先使用 `workspaceRegistry.deleteSession`（DSH 0.4.0-alpha.2+）。** 原生注册表
+  负责收集完整的 subagent + 侧边对话族谱、派发 `workspace/session-stop` 释放 live 持有者、
+  获取全部成员的写锁、先删后代再删根会话的历史，并清理 header 索引/工作区/归档/pin 状态，
+  最后发出 `workspace/session-deleted`。插件保留运行中拒绝策略，继续驱逐投影缓存，并为
+  每个确认删除的成员广播一次 `api-session/removed`。插件监听 `workspace/session-deleted`，
+  因此其它调用方发起的删除和部分失败中已消失的成员也会被清理缓存并更新列表。若 live 根
+  会话的写句柄阻塞注册表，插件会请出该内存条目并短暂重试；遇到
+  `WorkspaceUnknownSessionError` 时保留原有的幂等清理陈旧索引行为。在 alpha.1 或更早、
+  没有 `deleteSession` 的运行时，回退到逐目标的 `SessionPersistence.reserveDeletion`
+  路径（跨进程锁、原生残留处理、live 写句柄释放后重试）；再早的运行时回退到直接文件
+  删除路径。原生 `~deleting-*` 残留目录会被严格清理跳过，留给后端下次列举时清扫。
 - **传输。** 通过 `connection.rpc.handle` 注册单个 RPC 通道（`/archived-session-delete`），
   与随附的 Timeline 插件用的是同一套接口。挂载、Host/Origin 来源校验、浏览器凭据校验、JSON 信封
   与 `rpcId` 关联都由平台的 Connection 服务负责，插件只保留属于自己的部分：**仅限 owner** 的准入

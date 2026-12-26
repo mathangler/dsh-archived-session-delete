@@ -35,7 +35,11 @@ covers the modern native paths: `SessionPersistence.reserveDeletion` success for
 a parent/subagent cascade, `capabilities().delete === false` refusal,
 cold write-lock conflict, live-session detach + writer-close retry, delete
 rejection with reservation release, legacy fallback when `reserveDeletion` is
-absent, `~deleting-*` residue skipping, native `sessionPersistence.list()`
+absent, `~deleting-*` residue skipping, and the newer
+`workspaceRegistry.deleteSession` path (side-conversation descendants,
+running-side veto, live-writer detach/retry, event-driven/idempotent
+`workspace/session-deleted` cache + removal cleanup, unknown-id fallback and
+native failure reporting). It also covers native `sessionPersistence.list()`
 lineage (including sessions omitted by the native list), direct
 `workspaceRegistry.resolveBySession()` lookup, and fail-closed guards for
 non-JSONL persistence in attachment/projection-cache cleanup. It
@@ -141,10 +145,11 @@ Guards the two data-loss defects fixed in `0.3.0`:
    parentless logs the next scan then offered again.
 
 It plants a real fixture family in the DSH home (a root, two subagent children,
-and an unrelated root), drives the Settings UI, and asserts that the scan lists
-only the two roots, that it reports the withheld children, that the confirmation
-names the child count, and that confirming removes parent **and** children while
-leaving the control root alone. Everything it plants is deleted in a `finally`.
+one side-conversation child, and an unrelated root), drives the Settings UI,
+and asserts that the scan lists only the two roots, that it reports the withheld
+related children, that the confirmation names the three-session count, and that
+confirming removes parent **and** all subagent/side children while leaving the
+control root alone. Everything it plants is deleted in a `finally`.
 
 ```bash
 node tools/subagent-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" [dshHome]
@@ -154,10 +159,12 @@ node tools/subagent-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.ex
 against a Harness you do not mind touching; the fixture project directory is
 removed on exit either way.
 
-Fixture logs are zstd-framed `session.v4.jsonl.zstd`, which is what the
-configured backend expects: a plain `.jsonl` in this home makes the workspace
-registry complain ("uses .jsonl, but this backend is configured for compression
-zstd").
+Fixture logs match the real backend layout: `session.v4.jsonl.zstd` under
+`_no-cwd/` (no `cwd` in the header), with a bare `type: "session"` header as its
+own Zstandard frame followed by a separate frame of baseline v4 events. Native
+`sessionPersistence.list()` and `workspaceRegistry.deleteSession()` validate both
+the header/frame shape and the header-cwd-to-project-directory identity, so
+header-only or wrapped fixtures are ignored by the real host.
 
 Verified to be discriminating: against the pre-fix host half it fails six checks,
 and its scan reports 25 orphans where the fixed build reports 0 plus 21 withheld.

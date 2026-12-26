@@ -46,8 +46,16 @@ function plant(id, bytes, extra) {
   // A real session log whose first line is the header record. The orphan scan
   // reads these to tell a subagent child from a true orphan, and refuses to
   // answer when it cannot read any of them.
-  const header = { version: 4, id: id, createdAt: 0, isSeeded: false, ...extra };
-  writeFileSync(join(dir, 'session.v4.jsonl'), JSON.stringify({ header: header }) + '\n' + 'x'.repeat(bytes));
+  const header = {
+    type: 'session',
+    version: 4,
+    id: id,
+    createdAt: 0,
+    isSeeded: false,
+    delegationDepth: 0,
+    ...extra,
+  };
+  writeFileSync(join(dir, 'session.v4.jsonl'), JSON.stringify(header) + '\n' + 'x'.repeat(bytes));
   writeFileSync(join(home, 'storages', 'session_projcache', 'sessions', id + '.json'), '{}');
   return dir;
 }
@@ -67,6 +75,7 @@ const OWNER = { principal: { kind: 'owner' } };
 const REMOTE = { principal: { kind: 'remote' } };
 
 const emitted = [];
+const listeners = new Map();
 /** The channel registration captured from `connection.rpc.handle(...)`. */
 let registered = null;
 /** Names the plugin awaited through `ctx.inject(...)`. */
@@ -74,6 +83,10 @@ const awaited = [];
 const ctx = {
   get: (name) => (name === 'workspaceRegistry' ? registry : undefined),
   emit: (event, payload) => emitted.push([event, payload]),
+  on: (event, listener) => {
+    listeners.set(event, listener);
+    return () => listeners.delete(event);
+  },
   effect: (fn) => {
     fn();
   },
@@ -119,6 +132,11 @@ try {
   check('the plugin no longer injects the shell service', inject.indexOf('shell') === -1, inject.join(','));
   check('the channel waits for the connection service', awaited.indexOf('connection') !== -1, awaited.join(' | '));
   check('the channel does not depend on webServer', awaited.indexOf('webServer') === -1, awaited.join(' | '));
+  check(
+    'the plugin listens for native workspace/session-deleted notifications',
+    typeof listeners.get('workspace/session-deleted') === 'function',
+    JSON.stringify([...listeners.keys()]),
+  );
 
   // --- authorization -------------------------------------------------------
   // The channel admits any live Peer; this one deletes files, so the owner check

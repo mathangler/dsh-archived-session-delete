@@ -164,8 +164,19 @@ const FORK = 'session-77777777-7777-4777-8777-777777777777';
  * fields the subagent rules turn on.
  */
 function headerLine(id, extra) {
-  const header = { version: 4, id: id, createdAt: 0, isSeeded: false, ...extra };
-  return JSON.stringify({ header: header }) + '\n';
+  // Match the physical v4 header line DSH writes: a bare top-level record with
+  // type/delegationDepth, not the historical wrapped shape the old reader also
+  // accepted. Native list/deleteSession only recognises this real shape.
+  const header = {
+    type: 'session',
+    version: 4,
+    id: id,
+    createdAt: 0,
+    isSeeded: false,
+    delegationDepth: 0,
+    ...extra,
+  };
+  return JSON.stringify(header) + '\n';
 }
 
 /** Exact on-disk size `plant()` produces for one session. */
@@ -1608,6 +1619,266 @@ try {
     );
   } finally {
     rmSync(nonJsonlHome, { recursive: true, force: true });
+  }
+
+  // --- P0/P1: workspaceRegistry.deleteSession native transaction ------------
+  console.log('\nworkspaceRegistry.deleteSession integration');
+  const wsNativeHome = mkdtempSync(join(tmpdir(), 'asdel-ws-delete-'));
+  try {
+    const WS_PARENT = 'session-98000000-0000-4000-8000-000000000001';
+    const WS_SUB = 'session-98000000-0000-4000-8000-000000000002';
+    const WS_SIDE = 'session-98000000-0000-4000-8000-000000000003';
+    const WS_FORK = 'session-98000000-0000-4000-8000-000000000004';
+    const dirs = new Map([
+      [WS_PARENT, nativePlant(wsNativeHome, WS_PARENT)],
+      [WS_SUB, nativePlant(wsNativeHome, WS_SUB, { origin: 'subagent', parentSession: WS_PARENT })],
+      [WS_SIDE, nativePlant(wsNativeHome, WS_SIDE, { origin: 'side', parentSession: WS_PARENT })],
+      [WS_FORK, nativePlant(wsNativeHome, WS_FORK, { parentSession: WS_PARENT })],
+    ]);
+    const snapshots = [
+      { header: { id: WS_PARENT } },
+      { header: { id: WS_SUB, origin: 'subagent', parentSession: WS_PARENT } },
+      { header: { id: WS_SIDE, origin: 'side', parentSession: WS_PARENT } },
+      { header: { id: WS_FORK, parentSession: WS_PARENT } },
+    ];
+    let reserveCalls = 0;
+    const wsPersistence = {
+      async capabilities() { return { delete: true }; },
+      async list() { return snapshots; },
+      async reserveDeletion() { reserveCalls += 1; throw new Error('deleteSession must own reservations'); },
+    };
+    const wsCalls = [];
+    const wsRegistry = {
+      archivedSessionIds: [],
+      pinnedSessionIds: [WS_PARENT],
+      list() { return []; },
+      resolveBySession() { return undefined; },
+      async deleteSession(id) {
+        wsCalls.push(id);
+        const returned = [WS_PARENT, WS_SUB, WS_SIDE];
+        for (const target of returned) rmSync(dirs.get(target), { recursive: true, force: true });
+        return returned;
+      },
+      async unarchiveSession() {},
+      async unpinSession() {},
+    };
+    const wsRecords = new Map([[WS_PARENT, {}], [WS_SUB, {}], [WS_SIDE, {}], [WS_FORK, {}]]);
+    const wsAnnounced = [];
+    const wsHandlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return wsPersistence;
+          if (name === 'workspaceRegistry') return wsRegistry;
+          if (name === 'storageDomain') return fakeStorageDomain(wsRecords);
+          return undefined;
+        },
+      },
+      { dshHome: wsNativeHome, emitRemoved: (id) => wsAnnounced.push(id) },
+    );
+    const wsInspect = await wsHandlers.inspect({ sessionId: WS_PARENT });
+    check(
+      'owned-child preview counts subagent and side descendants',
+      wsInspect.ok === true && wsInspect.subagents === 2,
+      JSON.stringify(wsInspect),
+    );
+    const wsOrphans = await wsHandlers.orphans();
+    check(
+      'side conversations and subagent children are withheld from the orphan list without hiding independent forks',
+      wsOrphans.ok === true && wsOrphans.orphans.some((item) => item.id === WS_PARENT)
+        && wsOrphans.orphans.some((item) => item.id === WS_FORK)
+        && !wsOrphans.orphans.some((item) => item.id === WS_SUB || item.id === WS_SIDE)
+        && wsOrphans.withheld === 2,
+      JSON.stringify(wsOrphans),
+    );
+
+    const runningWsRegistry = { ...wsRegistry, deleteSession: async (id) => { wsCalls.push('running:' + id); return []; } };
+    const runningWsHandlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return wsPersistence;
+          if (name === 'workspaceRegistry') return runningWsRegistry;
+          if (name === 'agents') return { get: (id) => (id === WS_SIDE ? { id, status: 'running' } : undefined) };
+          return undefined;
+        },
+      },
+      { dshHome: wsNativeHome, emitRemoved: () => {} },
+    );
+    const runningWsDelete = await runningWsHandlers.delete({ sessionId: WS_PARENT });
+    check(
+      'a running side descendant blocks native deleteSession before any call',
+      runningWsDelete.ok === false && /running/i.test(String(runningWsDelete.error))
+        && !wsCalls.some((entry) => String(entry).startsWith('running:')),
+      JSON.stringify(runningWsDelete),
+    );
+
+    const wsDeleted = await wsHandlers.delete({ sessionId: WS_PARENT });
+    check(
+      'deleteSession removes the whole native transaction without plugin reserveDeletion calls',
+      wsDeleted.ok === true && JSON.stringify(wsDeleted.deleted) === JSON.stringify([WS_PARENT, WS_SUB, WS_SIDE])
+        && wsCalls.length === 1 && wsCalls[0] === WS_PARENT && reserveCalls === 0
+        && wsDeleted.steps.some((s) => String(s).includes('workspaceRegistry.deleteSession')),
+      JSON.stringify({ deleted: wsDeleted, calls: wsCalls, reserveCalls }),
+    );
+    check(
+      'native transaction deleted directories and plugin cleanup evicted/removed caches',
+      [...dirs.values()].slice(0, 3).every((dir) => !existsSync(dir))
+        && ![WS_PARENT, WS_SUB, WS_SIDE].some((id) => wsRecords.has(id)) && wsRecords.has(WS_FORK)
+        && !existsSync(join(wsNativeHome, 'storages', 'session_projcache', 'sessions', WS_PARENT + '.json')),
+      JSON.stringify({ dirs: [...dirs.values()].map((dir) => existsSync(dir)), records: wsRecords.size }),
+    );
+    check(
+      'post-delete maintenance announces each gone session once and retains the independent fork',
+      JSON.stringify([...wsAnnounced].sort()) === JSON.stringify([WS_PARENT, WS_SIDE, WS_SUB].sort()) && existsSync(dirs.get(WS_FORK)),
+      JSON.stringify({ announced: wsAnnounced, forkExists: existsSync(dirs.get(WS_FORK)) }),
+    );
+    const repeatCleanup = await wsHandlers.workspaceSessionsDeleted({ sessionIds: [WS_PARENT, WS_SUB] });
+    check(
+      'workspace/session-deleted cleanup is idempotent and does not re-announce',
+      repeatCleanup.ok === true && repeatCleanup.handled === 2 && wsAnnounced.length === 3,
+      JSON.stringify({ repeatCleanup, announced: wsAnnounced }),
+    );
+  } finally {
+    rmSync(wsNativeHome, { recursive: true, force: true });
+  }
+
+  // Event-driven cleanup for a deletion initiated outside the plugin RPC.
+  const wsEventHome = mkdtempSync(join(tmpdir(), 'asdel-ws-event-'));
+  try {
+    const EXTERNAL = 'session-98000000-0000-4000-8000-000000000005';
+    mkdirSync(join(wsEventHome, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+    const cacheFile = join(wsEventHome, 'storages', 'session_projcache', 'sessions', EXTERNAL + '.json');
+    writeFileSync(cacheFile, '{}');
+    const announced = [];
+    const handlers = createHandlers(
+      { get: () => undefined },
+      { dshHome: wsEventHome, emitRemoved: (id) => announced.push(id) },
+    );
+    const eventResult = await handlers.workspaceSessionsDeleted({ sessionIds: [EXTERNAL] });
+    check(
+      'workspace/session-deleted cleanup handles an externally deleted session',
+      eventResult.ok === true && eventResult.handled === 1 && !existsSync(cacheFile)
+        && JSON.stringify(announced) === JSON.stringify([EXTERNAL]),
+      JSON.stringify({ eventResult, announced }),
+    );
+  } finally {
+    rmSync(wsEventHome, { recursive: true, force: true });
+  }
+
+  // Unknown id with native registry: preserve idempotent stale-index cleanup.
+  const wsUnknownHome = mkdtempSync(join(tmpdir(), 'asdel-ws-unknown-'));
+  try {
+    const UNKNOWN_WS = 'session-unknown-ws';
+    mkdirSync(join(wsUnknownHome, 'storages', 'session_projcache', 'sessions'), { recursive: true });
+    const cacheFile = join(wsUnknownHome, 'storages', 'session_projcache', 'sessions', UNKNOWN_WS + '.json');
+    writeFileSync(cacheFile, '{}');
+    const reg = fakeRegistry([UNKNOWN_WS], [{ title: 'stale', sessionIds: [UNKNOWN_WS] }], [UNKNOWN_WS]);
+    reg.deleteSession = async () => {
+      const error = new Error("cannot delete session '" + UNKNOWN_WS + "': live sessions and session persistence hold no such session");
+      error.name = 'WorkspaceUnknownSessionError';
+      throw error;
+    };
+    const announced = [];
+    const handlers = createHandlers(
+      { get: (name) => (name === 'workspaceRegistry' ? reg : undefined) },
+      { dshHome: wsUnknownHome, emitRemoved: (id) => announced.push(id) },
+    );
+    const unknownResult = await handlers.delete({ sessionId: UNKNOWN_WS });
+    check(
+      'WorkspaceUnknownSessionError falls back to idempotent stale cleanup',
+      unknownResult.ok === true && !existsSync(cacheFile) && reg.archivedSessionIds.length === 0
+        && reg.pinnedSessionIds.length === 0 && reg.list()[0].sessionIds.length === 0
+        && announced.includes(UNKNOWN_WS),
+      JSON.stringify({ unknownResult, announced }),
+    );
+  } finally {
+    rmSync(wsUnknownHome, { recursive: true, force: true });
+  }
+
+  // Live root writer released by plugin detach then native deleteSession retry.
+  const wsLiveHome = mkdtempSync(join(tmpdir(), 'asdel-ws-live-'));
+  try {
+    const WS_LIVE = 'session-98000000-0000-4000-8000-000000000006';
+    const dir = nativePlant(wsLiveHome, WS_LIVE);
+    const cacheFile = join(wsLiveHome, 'storages', 'session_projcache', 'sessions', WS_LIVE + '.json');
+    let live = true;
+    const liveCalls = [];
+    const liveStore = fakeSessionStore([WS_LIVE], {
+      onDetach: () => {
+        live = false;
+        writeFileSync(cacheFile, '{"rewrittenOnDispose":true}');
+      },
+    });
+    const persistence = {
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: WS_LIVE } }]; },
+      async reserveDeletion() { throw new Error('deleteSession must own reservations'); },
+    };
+    const reg = {
+      archivedSessionIds: [WS_LIVE],
+      pinnedSessionIds: [],
+      list() { return []; },
+      resolveBySession() { return undefined; },
+      async deleteSession(id) {
+        liveCalls.push(live ? 'owned' : 'ok');
+        if (live) throw alreadyOwned(id);
+        rmSync(dir, { recursive: true, force: true });
+        return [id];
+      },
+      async unarchiveSession() {},
+      async unpinSession() {},
+    };
+    const records = new Map([[WS_LIVE, {}]]);
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          if (name === 'sessions') return liveStore;
+          if (name === 'storageDomain') return fakeStorageDomain(records);
+          return undefined;
+        },
+      },
+      { dshHome: wsLiveHome },
+    );
+    const result = await handlers.delete({ sessionId: WS_LIVE });
+    check(
+      'a live root writer is detached and deleteSession is retried',
+      result.ok === true && liveCalls.length >= 2 && live === false && liveStore.detached.includes(WS_LIVE)
+        && result.steps.some((s) => String(s).includes('detached live session to release its persistence writer')),
+      JSON.stringify({ result, liveCalls }),
+    );
+    check('live native delete cleans the recreated cache residue', !existsSync(dir) && !existsSync(cacheFile) && records.size === 0);
+  } finally {
+    rmSync(wsLiveHome, { recursive: true, force: true });
+  }
+
+  // Native transaction failure leaves files/indexes/cache intact for retry.
+  const wsFailHome = mkdtempSync(join(tmpdir(), 'asdel-ws-fail-'));
+  try {
+    const WS_FAIL = 'session-98000000-0000-4000-8000-000000000007';
+    const dir = nativePlant(wsFailHome, WS_FAIL);
+    const cacheFile = join(wsFailHome, 'storages', 'session_projcache', 'sessions', WS_FAIL + '.json');
+    const reg = fakeRegistry([WS_FAIL], [{ title: 'fail', sessionIds: [WS_FAIL] }], [WS_FAIL]);
+    reg.deleteSession = async () => {
+      const error = new Error("deleting session '" + WS_FAIL + "' failed; session(s) " + WS_FAIL + ' still exist');
+      error.name = 'WorkspaceSessionDeleteFailedError';
+      error.remainingSessionIds = [WS_FAIL];
+      throw error;
+    };
+    const announced = [];
+    const handlers = createHandlers(
+      { get: (name) => (name === 'workspaceRegistry' ? reg : undefined) },
+      { dshHome: wsFailHome, emitRemoved: (id) => announced.push(id) },
+    );
+    const outcome = await handlers.delete({ sessionId: WS_FAIL });
+    check(
+      'a failed native transaction is reported without pruning indexes or cache',
+      outcome.ok === false && existsSync(dir) && existsSync(cacheFile)
+        && reg.archivedSessionIds.includes(WS_FAIL) && reg.pinnedSessionIds.includes(WS_FAIL) && announced.length === 0,
+      JSON.stringify({ outcome, announced }),
+    );
+  } finally {
+    rmSync(wsFailHome, { recursive: true, force: true });
   }
 } finally {
   rmSync(home, { recursive: true, force: true });

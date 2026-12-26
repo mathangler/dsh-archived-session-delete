@@ -93,8 +93,9 @@ rather than automatically, and reports its outcome in the same notice area.
 
 ### What a delete removes
 
-Deleting a session removes that session **and every subagent session beneath
-it**. Per session in that subtree, matching the `clean-dsh-sessions` skill:
+Deleting a session removes that session **and every subagent or side-conversation
+session beneath it**. Ordinary forks and rewind children stay independent. Per
+session in that family:
 
 | Target | Location |
 |---|---|
@@ -103,15 +104,16 @@ it**. Per session in that subtree, matching the `clean-dsh-sessions` skill:
 | Index entries | `global.archivedSessionIds`, `tables.workspaces[*].sessionIds` |
 | Live store entry | the Host's in-memory session store, so a refresh stops listing it |
 
-The confirmation says how many children will go with it whenever that count is
-above zero, and the success notice repeats the number.
+The confirmation says how many related sessions will go with it whenever that
+count is above zero, and the success notice repeats the number.
 
-**Subagent sessions are never offered separately.** A session is a *root* when
-it is not a subagent, or when its parent session no longer exists — and
-"exists" is answered by the parent's directory, not by whether its log could be
-read. So a child of a live session is never listed, while a child whose parent
-was deleted becomes a root itself and is labelled *subagent child (parent session
-is gone)*. Only roots are listed; children travel with their parent's delete.
+**Subagent and side-conversation sessions are never offered separately.** A
+session is a *root* when its `origin` is neither `subagent` nor `side`, or when
+its parent session no longer exists — and "exists" is answered by the parent's
+directory, not by whether its log could be read. So a child of a live session is
+never listed, while a subagent child whose parent was deleted becomes a root
+itself and is labelled *subagent child (parent session is gone)*. Only roots are
+listed; owned children travel with their parent's delete.
 
 **Orphan sessions** are on-disk session directories that no workspace owns, no
 archive entry hides, **and that stand on their own**. Before `0.3.0` the first
@@ -121,10 +123,10 @@ consisted of live sessions' children and deleting them damaged those sessions.
 The scan reports how many children it withheld.
 
 Lineage comes from the `origin` and `parentSession` fields of the header record
-at the start of each session log. Only records marked `origin: 'subagent'` are
-followed, which is the platform's own ancestry rule: an ordinary fork that kept
-a `parentSession` is a session in its own right and is never removed with the
-session it was forked from.
+at the start of each session log. Only records marked `origin: 'subagent'` or
+`origin: 'side'` are followed, matching DSH's native deletion-set rule: an
+ordinary fork or `rewind` child that kept a `parentSession` is a session in its
+own right and is never removed with its source.
 
 If lineage cannot be read at all, the scan **refuses** and says so rather than
 guessing — an unknown parentage must never degrade into "everything is a root"
@@ -281,19 +283,23 @@ waits for `connection`.
   never promoted to a root orphan. Older runtimes keep the pooled raw-header
   reader (`SCAN_CONCURRENCY`). The parent→child index is built once per lineage
   read instead of once per `descendantsOf` call.
-- **Session history deletion goes through `SessionPersistence.reserveDeletion`.**
-  On modern runtimes the native backend takes the cross-process write lock,
-  checks the stored header identity, renames the session directory to deletion
-  residue at the JSONL layer and removes it. A backend whose `capabilities().delete`
-  is false (for example SQLite) is refused before any file or index changes. The
-  plugin keeps orchestration: running-agent refusal, subagent cascade, projection
-  cache eviction, workspace/pin/archive pruning and the removal announcement.
-  For a live session the plugin first detaches its live-store entry so the
-  disposed writer closes, retries the reservation briefly, and sweeps cache
-  residue that `session/disposed` may write again. Native `~deleting-*` residue
-  directories are skipped by strict cleanup and left for the backend's next
-  listing to sweep. Pre-`0.3.0-rc.4` runtimes without this API fall back to the
-  previous direct-filesystem deletion.
+- **Deletion prefers `workspaceRegistry.deleteSession` (DSH 0.4.0-alpha.2+).**
+  The native registry collects the whole subagent + side-conversation family,
+  dispatches `workspace/session-stop` to release live holders, takes every
+  member's write lock, deletes stored history descendants-first, prunes header
+  index/workspace/archive/pin state and emits `workspace/session-deleted`. The
+  plugin keeps its running-session veto, still evicts the projection cache and
+  announces `api-session/removed` once for every gone member. A listener on
+  `workspace/session-deleted` performs that cache cleanup and removal
+  announcement for externally initiated deletes and partial successes too. If a
+  live root writer blocks the registry, the plugin detaches the live store entry
+  and briefly retries; `WorkspaceUnknownSessionError` keeps the old idempotent
+  stale-index cleanup. On alpha.1 or older runtimes without `deleteSession`, the
+  plugin falls back to its per-target `SessionPersistence.reserveDeletion`
+  path (cross-process lock, native residue handling, live-writer detach/retry),
+  and older still without that API keep the direct-filesystem path. Native
+  `~deleting-*` residue directories are skipped by strict cleanup and left for
+  the backend's next listing.
 - **Transport.** One RPC channel (`/archived-session-delete`) registered with
   `connection.rpc.handle`, the same seam the shipped Timeline plugin uses. The
   platform's Connection service owns the mount, the Host/Origin authority check,

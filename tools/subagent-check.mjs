@@ -38,10 +38,13 @@ const url = process.argv[2];
 const chromePath = process.argv[3];
 const dshHome = process.argv[4] || process.env.DSH_HOME || join(homedir(), '.dsh');
 
-const PROJECT = '--asdel-subagent-fixture--';
+// Native persistence validates that a log sits under the project directory its
+// header cwd identifies. With no cwd, the real directory key is `_no-cwd`.
+const PROJECT = '_no-cwd';
 const PARENT = 'session-00000000-aaaa-4aaa-8aaa-0000000000aa';
 const CHILD_1 = '00000000-aaaa-4aaa-8aaa-0000000000c1';
 const CHILD_2 = '00000000-aaaa-4aaa-8aaa-0000000000c2';
+const SIDE = '00000000-aaaa-4aaa-8aaa-0000000000d1';
 const CONTROL = 'session-00000000-aaaa-4aaa-8aaa-0000000000bb';
 
 const projectDir = join(dshHome, 'sessions', PROJECT);
@@ -51,15 +54,29 @@ function plant(id, extra) {
   const dir = join(projectDir, id);
   mkdirSync(dir, { recursive: true });
   const header = {
+    type: 'session',
     version: 4,
     id: id,
     createdAt: Date.now() - 60000,
-    cwd: dshHome,
     isSeeded: false,
+    delegationDepth: 0,
     ...extra,
   };
-  const log = JSON.stringify({ header: header }) + '\n';
-  writeFileSync(join(dir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(log, 'utf8')));
+  const now = Date.now();
+  // A header-only log is not enough for the real Session controller to build
+  // its cold summaries: include the same tiny baseline event prefix a newly
+  // configured real Session writes. Without it useSessions never becomes ready
+  // in the isolated host and the Sessions section stays in its loading state.
+  const events = [
+    { type: 'permission/preset', seq: 0, time: now, data: { preset: 'workspace-write' } },
+    { type: 'sandbox/mode', seq: 1, time: now + 1, data: { mode: 'workspace-write' } },
+    { type: 'approval/policy', seq: 2, time: now + 2, data: { policy: 'ask' } },
+  ];
+  // The native backend writes the header as its own Zstandard frame followed by
+  // event frames; its list reader validates the first frame as header-only.
+  const headerFrame = zstdCompressSync(Buffer.from(JSON.stringify(header) + '\n', 'utf8'));
+  const eventFrame = zstdCompressSync(Buffer.from(events.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8'));
+  writeFileSync(join(dir, 'session.v4.jsonl.zstd'), Buffer.concat([headerFrame, eventFrame]));
   return dir;
 }
 
@@ -69,6 +86,7 @@ function plantAll() {
   plant(PARENT, {});
   plant(CHILD_1, { origin: 'subagent', parentSession: PARENT, delegationDepth: 1 });
   plant(CHILD_2, { origin: 'subagent', parentSession: PARENT, delegationDepth: 1 });
+  plant(SIDE, { origin: 'side', parentSession: PARENT });
   plant(CONTROL, {});
   fixturesPlanted = true;
 }
@@ -207,24 +225,60 @@ try {
   await settle(2500);
   await evaluate(HELPERS);
 
-  check('the Scan button is present', (await evaluate(`window.__asdel.clickByText('扫描')`)) === 'clicked');
-  // Read the notice BEFORE its 3s auto-dismiss, or it is gone by the time we look.
-  await settle(2000);
-
-  const titles = await evaluate(`JSON.stringify(window.__asdel.titles())`).then(JSON.parse);
+  // The file-cleanup view is mounted-but-hidden with its own "扫描" buttons, so
+  // a whole-document first-text lookup could click a hidden cleanup card while
+  // the Sessions section is still loading. Wait for the visible Sessions scan.
+  let scanClicked = 'not-found';
+  const readyDeadline = Date.now() + 15000;
+  while (Date.now() < readyDeadline) {
+    scanClicked = await evaluate(`(() => {
+      const b = [...document.querySelectorAll('.asdel-section .asdel-btn')]
+        .find((x) => x.offsetParent !== null && (x.textContent || '').trim() === '扫描');
+      if (!b) return 'not-found';
+      if (b.disabled) return 'disabled';
+      b.click();
+      return 'clicked';
+    })()`);
+    if (scanClicked !== 'not-found') break;
+    await settle(150);
+  }
+  check('the Scan button is present', scanClicked === 'clicked', scanClicked);
+  // Read the notice BEFORE its 3s auto-dismiss, and poll for completion rather
+  // than assuming a fixed latency (real native persistence listing/header
+  // validation can take longer than the old synthetic fixture path).
+  let titles = [];
+  let scanNotice = null;
+  const scanDeadline = Date.now() + 15000;
+  while (Date.now() < scanDeadline) {
+    const snapshot = JSON.parse(await evaluate(`JSON.stringify({ notice: window.__asdel.notice(), titles: window.__asdel.titles() })`));
+    if (snapshot.titles.length > 0 || snapshot.notice !== null) {
+      titles = snapshot.titles;
+      scanNotice = snapshot.notice;
+      if (titles.length > 0) break;
+      if (snapshot.notice !== null && Date.now() + 300 < scanDeadline) {
+        // A scan error persists in the notice area; the title list stays empty.
+        break;
+      }
+    }
+    await settle(100);
+  }
   check('lists the orphan family head', titles.indexOf(PARENT) !== -1, JSON.stringify(titles));
   check('lists the unrelated control root', titles.indexOf(CONTROL) !== -1, JSON.stringify(titles));
-  check('never lists a subagent child of a listed parent', titles.indexOf(CHILD_1) === -1 && titles.indexOf(CHILD_2) === -1, JSON.stringify(titles));
+  check(
+    'never lists subagent or side-conversation children of a listed parent',
+    titles.indexOf(CHILD_1) === -1 && titles.indexOf(CHILD_2) === -1 && titles.indexOf(SIDE) === -1,
+    JSON.stringify(titles),
+  );
 
-  const scanNotice = await evaluate(`window.__asdel.notice()`);
   // The home may already hold unrelated orphans, so the count is READ OUT of the
-  // message instead of hardcoded: this run planted exactly two children, so the
-  // withheld number must be at least two.
-  const withheldMatch = /(\d+)\s*个子会话|(\d+)\s*subagent/i.exec(String(scanNotice));
+  // message instead of hardcoded: this run planted exactly three related
+  // children (two subagents + one side conversation), so the withheld number
+  // must be at least three.
+  const withheldMatch = /(\d+)\s*个(?:关联)?子会话|(\d+)\s*(?:related\s+)?(?:subagent|child)/i.exec(String(scanNotice));
   const withheldReported = withheldMatch === null ? NaN : Number(withheldMatch[1] ?? withheldMatch[2]);
   check(
     'the scan notice reports the withheld children',
-    /忽略|ignored/i.test(String(scanNotice)) && Number.isFinite(withheldReported) && withheldReported >= 2,
+    /忽略|ignored/i.test(String(scanNotice)) && Number.isFinite(withheldReported) && withheldReported >= 3,
     JSON.stringify({ notice: scanNotice, withheldReported }),
   );
 
@@ -238,11 +292,11 @@ try {
   check('the row enters its confirmation state', armedRow !== undefined, JSON.stringify(armed.map((r) => r.title)));
   check(
     'the confirmation says how many children go with it',
-    armedRow !== undefined && /2/.test(armedRow.meta) && /子会话|subagent/i.test(armedRow.meta),
+    armedRow !== undefined && /3/.test(armedRow.meta) && /关联会话|related sessions|子会话|subagent/i.test(armedRow.meta),
     JSON.stringify(armedRow && armedRow.meta),
   );
 
-  // Confirm: parent AND both children must go; the control must stay.
+  // Confirm: parent AND all related children must go; the control must stay.
   check('confirmed the delete', (await evaluate(`window.__asdel.clickAt(${parentAt}, '确认删除')`)) === 'clicked');
   await settle(2000);
 
@@ -253,10 +307,11 @@ try {
   check('the parent data directory is gone', !existsSync(join(projectDir, PARENT)));
   check('child 1 was removed with its parent', !existsSync(join(projectDir, CHILD_1)));
   check('child 2 was removed with its parent', !existsSync(join(projectDir, CHILD_2)));
+  check('the side-conversation child was removed with its parent', !existsSync(join(projectDir, SIDE)));
   check('the control root still exists on disk', existsSync(join(projectDir, CONTROL)));
 
   const deleteNotice = await evaluate(`window.__asdel.notice()`);
-  check('the success notice reports the children', /2/.test(String(deleteNotice)), JSON.stringify(deleteNotice));
+  check('the success notice reports the related sessions', /3/.test(String(deleteNotice)), JSON.stringify(deleteNotice));
 
   console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));
   ws.close();
