@@ -312,6 +312,15 @@ try {
 
   const deleteNotice = await evaluate(`window.__asdel.notice()`);
   check('the success notice reports the related sessions', /3/.test(String(deleteNotice)), JSON.stringify(deleteNotice));
+  const focusAfterDelete = JSON.parse(await evaluate(`(() => {
+    const a = document.activeElement;
+    return JSON.stringify({ tag: a ? a.tagName : null, type: a ? a.getAttribute('type') : null, cls: String(a && a.className || '') });
+  })()`));
+  check(
+    'deleting a session does not jump focus into the search box',
+    focusAfterDelete.type !== 'search' && !/(^|\\s)asdel-search(\\s|$)/.test(focusAfterDelete.cls),
+    JSON.stringify(focusAfterDelete),
+  );
 
   console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));
   ws.close();

@@ -149,7 +149,8 @@ one side-conversation child, and an unrelated root), drives the Settings UI,
 and asserts that the scan lists only the two roots, that it reports the withheld
 related children, that the confirmation names the three-session count, and that
 confirming removes parent **and** all subagent/side children while leaving the
-control root alone. Everything it plants is deleted in a `finally`.
+control root alone. It also asserts that a successful row deletion does not
+move focus into the search box. Everything it plants is deleted in a `finally`.
 
 ```bash
 node tools/subagent-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" [dshHome]
