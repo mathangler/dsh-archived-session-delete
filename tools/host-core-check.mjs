@@ -797,7 +797,11 @@ try {
     check('a running agent blocks attachment deletion', blockedDelete.ok === false && blockedDelete.blocked === 'active-agents', JSON.stringify(blockedDelete));
     check('blocked attachment deletion leaves every object in place', existsSync(orphanObject) && existsSync(fileAlias) && existsSync(fileObject));
     const busySpillScan = await busyHandlers.cleanupScan({ category: 'spill' });
-    check('the running-agent gate does not block the spill category', busySpillScan.ok === true && busySpillScan.count === 1, JSON.stringify(busySpillScan));
+    check(
+      'the running-agent gate also blocks reference-safe spill scanning',
+      busySpillScan.ok === true && busySpillScan.count === 0 && busySpillScan.blocked === 'active-agents' && busySpillScan.running === 1,
+      JSON.stringify(busySpillScan),
+    );
 
     check('invalid scan category is refused as data', (await cleanupHandlers.cleanupScan({ category: 'nope' })).ok === false);
     check('empty cleanup selection is refused', (await cleanupHandlers.cleanupDelete({ categories: [] })).ok === false);
@@ -1720,10 +1724,10 @@ try {
       JSON.stringify({ deleted: wsDeleted, calls: wsCalls, reserveCalls }),
     );
     check(
-      'native transaction deleted directories and plugin cleanup evicted/removed caches',
+      'native transaction deletes history and defers projection-cache cleanup to unified cleanup',
       [...dirs.values()].slice(0, 3).every((dir) => !existsSync(dir))
-        && ![WS_PARENT, WS_SUB, WS_SIDE].some((id) => wsRecords.has(id)) && wsRecords.has(WS_FORK)
-        && !existsSync(join(wsNativeHome, 'storages', 'session_projcache', 'sessions', WS_PARENT + '.json')),
+        && [WS_PARENT, WS_SUB, WS_SIDE, WS_FORK].every((id) => wsRecords.has(id))
+        && existsSync(join(wsNativeHome, 'storages', 'session_projcache', 'sessions', WS_PARENT + '.json')),
       JSON.stringify({ dirs: [...dirs.values()].map((dir) => existsSync(dir)), records: wsRecords.size }),
     );
     check(
@@ -1755,8 +1759,8 @@ try {
     );
     const eventResult = await handlers.workspaceSessionsDeleted({ sessionIds: [EXTERNAL] });
     check(
-      'workspace/session-deleted cleanup handles an externally deleted session',
-      eventResult.ok === true && eventResult.handled === 1 && !existsSync(cacheFile)
+      'workspace/session-deleted announces externally deleted sessions without touching cache residue',
+      eventResult.ok === true && eventResult.handled === 1 && existsSync(cacheFile)
         && JSON.stringify(announced) === JSON.stringify([EXTERNAL]),
       JSON.stringify({ eventResult, announced }),
     );
@@ -1847,7 +1851,11 @@ try {
         && result.steps.some((s) => String(s).includes('detached live session to release its persistence writer')),
       JSON.stringify({ result, liveCalls }),
     );
-    check('live native delete cleans the recreated cache residue', !existsSync(dir) && !existsSync(cacheFile) && records.size === 0);
+    check(
+      'live native delete removes history but leaves cache residue for unified cleanup',
+      !existsSync(dir) && existsSync(cacheFile) && records.has(WS_LIVE),
+      JSON.stringify({ dirExists: existsSync(dir), cacheExists: existsSync(cacheFile), records: [...records.keys()] }),
+    );
   } finally {
     rmSync(wsLiveHome, { recursive: true, force: true });
   }
@@ -1879,6 +1887,118 @@ try {
     );
   } finally {
     rmSync(wsFailHome, { recursive: true, force: true });
+  }
+
+  // --- spill reference safety, shared inventory and cleanup revision --------
+  console.log('\nspill reference safety');
+  const spillRefHome = mkdtempSync(join(tmpdir(), 'asdel-spill-ref-'));
+  try {
+    const SURVIVOR = 'session-99000000-0000-4000-8000-000000000001';
+    const REFERENCED_DEAD = 'session-99000000-0000-4000-8000-000000000002';
+    const UNREFERENCED_DEAD = 'session-99000000-0000-4000-8000-000000000003';
+    const referencedHash = createHash('sha256').update(REFERENCED_DEAD).digest('hex').slice(0, 12);
+    const unreferencedHash = createHash('sha256').update(UNREFERENCED_DEAD).digest('hex').slice(0, 12);
+    const survivorDir = join(spillRefHome, 'sessions', PROJECT, SURVIVOR);
+    mkdirSync(survivorDir, { recursive: true });
+    const referencedDigest = createHash('sha256').update('spill-log-attachment').digest('hex');
+    const survivorLog = join(survivorDir, 'session.v4.jsonl');
+    writeFileSync(
+      survivorLog,
+      headerLine(SURVIVOR, {})
+        + JSON.stringify({ data: { locator: 'C:\\\\tmp\\\\spill\\\\session-' + referencedHash + '\\\\part.txt', attachment: 'sha256:' + referencedDigest } }) + '\n',
+    );
+    const spillRefRoot = join(spillRefHome, 'active-spill');
+    const spillOld = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const writeSpillRef = (path, data) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, data);
+      utimesSync(path, spillOld, spillOld);
+    };
+    writeSpillRef(join(spillRefRoot, 'session-' + referencedHash, 'part.txt'), 'still referenced by fork');
+    writeSpillRef(join(spillRefRoot, 'session-' + unreferencedHash, 'orphan.txt'), 'truly unowned');
+    const scannedLog = await scanLogFile(survivorLog, false);
+    check(
+      'log scanner returns both attachment digests and spill references',
+      Array.isArray(scannedLog.hashes) && scannedLog.hashes.includes(referencedDigest)
+        && Array.isArray(scannedLog.spillHashes) && scannedLog.spillHashes.includes(referencedHash),
+      JSON.stringify(scannedLog),
+    );
+    const refPersistence = {
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: SURVIVOR } }]; },
+      async reserveDeletion() { throw new Error('not used'); },
+    };
+    const refHandlers = createHandlers(
+      { get: (name) => (name === 'spillStore' ? { root: spillRefRoot } : name === 'sessionPersistence' ? refPersistence : undefined) },
+      { dshHome: spillRefHome },
+    );
+    const refScan = await refHandlers.cleanupScan({ category: 'spill' });
+    check(
+      'spill cleanup withholds a directory referenced by a surviving fork log',
+      refScan.ok === true && refScan.count === 1 && refScan.items[0].hash === unreferencedHash,
+      JSON.stringify(refScan.items),
+    );
+    const refDeleted = await refHandlers.cleanupDelete({ categories: ['spill'] });
+    check(
+      'spill delete removes only the unreferenced directory',
+      refDeleted.ok === true && refDeleted.deleted === 1
+        && !existsSync(join(spillRefRoot, 'session-' + unreferencedHash))
+        && existsSync(join(spillRefRoot, 'session-' + referencedHash, 'part.txt')),
+      JSON.stringify({ refDeleted, referenced: existsSync(join(spillRefRoot, 'session-' + referencedHash, 'part.txt')), unreferenced: existsSync(join(spillRefRoot, 'session-' + unreferencedHash)) }),
+    );
+  } finally {
+    rmSync(spillRefHome, { recursive: true, force: true });
+  }
+
+  console.log('\nshared cleanup inventory and revision');
+  const memoHome = mkdtempSync(join(tmpdir(), 'asdel-cleanup-memo-'));
+  try {
+    const MEMO_DEAD='session-99100000-0000-4000-8000-000000000001';
+    const MEMO_CACHE='session-99100000-0000-4000-8000-000000000002';
+    const memoSpillRoot=join(memoHome,'spill-root');
+    const memoSpillHash = createHash('sha256').update(MEMO_DEAD).digest('hex').slice(0, 12);
+    mkdirSync(join(memoSpillRoot,'session-'+memoSpillHash),{recursive:true});
+    writeFileSync(join(memoSpillRoot,'session-'+memoSpillHash,'out.txt'),'dead spill');
+    mkdirSync(join(memoHome,'storages','session_projcache','sessions'),{recursive:true});
+    writeFileSync(join(memoHome,'storages','session_projcache','sessions',MEMO_CACHE+'.json'),'{}');
+    let memoListCalls=0;
+    const memoPersistence={
+      async capabilities(){return {delete:true};},
+      async list(){memoListCalls+=1;return [];},
+      async reserveDeletion(){return {async delete(){},async release(){}};},
+    };
+    const memoHandlers=createHandlers(
+      { get:(name)=> name==='spillStore'?{root:memoSpillRoot}: name==='sessionPersistence'?memoPersistence:undefined },
+      { dshHome:memoHome },
+    );
+    const allScan=await memoHandlers.cleanupScan({categories:['spill','projcache']});
+    check(
+      'multi-category scan returns shared revision and reuses one persistence listing',
+      allScan.ok===true && typeof allScan.revision==='number'
+        && allScan.categories.spill.count===1 && allScan.categories.projcache.count===1
+        && memoListCalls===1,
+      JSON.stringify({allScan,memoListCalls}),
+    );
+    const beforeDeleteRevision=allScan.revision;
+    const allDelete=await memoHandlers.cleanupDelete({categories:['spill','projcache']});
+    check(
+      'unified cleanup bumps revision after deleting candidates',
+      allDelete.ok===true && allDelete.deleted===2 && typeof allDelete.revision==='number'
+        && allDelete.revision>beforeDeleteRevision,
+      JSON.stringify({allDelete,beforeDeleteRevision}),
+    );
+    const afterDeleteScan=await memoHandlers.cleanupScan({category:'spill'});
+    check('next scan reports the newer cleanup revision', typeof afterDeleteScan.revision==='number' && afterDeleteScan.revision===allDelete.revision, JSON.stringify(afterDeleteScan));
+    const unknownDelete=await memoHandlers.delete({sessionId:'session-unknown-memo'});
+    check(
+      'a successful session delete bumps cleanupRevision without requiring cache cleanup',
+      unknownDelete.ok===true && typeof unknownDelete.cleanupRevision==='number' && unknownDelete.cleanupRevision>allDelete.revision,
+      JSON.stringify(unknownDelete),
+    );
+    const afterSessionDelete=await memoHandlers.cleanupScan({category:'staging'});
+    check('cleanup scan revision reflects session deletion', afterSessionDelete.revision===unknownDelete.cleanupRevision, JSON.stringify({afterSessionDelete,unknownDelete}));
+  } finally {
+    rmSync(memoHome,{recursive:true,force:true});
   }
 } finally {
   rmSync(home, { recursive: true, force: true });

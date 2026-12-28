@@ -4,9 +4,10 @@ English | [中文](README.zh.md)
 
 A [DeepSeek Harness](https://github.com/deepseek-ai) plugin for the web Settings
 dialog and sidebar: the **Archived sessions** page gains a permanent **Delete**
-action per row, can scan and delete **orphan sessions**, and adds a separate
-**File cleanup** view for unowned temporary files, orphan projection-cache records,
-unreferenced attachments and expired attachment staging files.
+action per row, can scan and delete **orphan sessions**. Modern DSH deletes sessions
+through its native registry transaction; a separate **File cleanup** view is the unified
+safety net for four global leftover classes: unowned spill files, orphan projection-cache
+records, unreferenced attachments and expired attachment staging files.
 
 DSH otherwise has no session delete — archiving only hides a session, and the
 GUI's only "Delete" removes a *workspace registration* while keeping every
@@ -16,13 +17,13 @@ session log.
 
 ## Requirements
 
-- DSH `0.3.0-rc.3` (also verified on `0.3.0-rc.2`, `0.2.2-rc.3` and earlier)
+- DSH `0.4.0-rc.1` (older `0.3.x` / `0.2.x` runtimes keep their fallbacks)
 - Node.js `>=20`
 - The `web` profile (this plugin ships a browser half)
 - **Windows, macOS or Linux** — no PowerShell/`pwsh` and no POSIX shell is
   required (see [Platform support](#platform-support))
 
-Verified on DSH `0.3.0-rc.3`, pnpm `12.4.1`.
+Verified on DSH `0.4.0-rc.1`, pnpm `12.30.1`.
 
 ## Install
 
@@ -100,12 +101,21 @@ session in that family:
 | Target | Location |
 |---|---|
 | Session data directory | `<dshHome>/sessions/<project-dir>/<id>/` |
-| Cache record | `<dshHome>/storages/session_projcache/sessions/<id>.json*` |
+| Cache record | `<dshHome>/storages/session_projcache/sessions/<id>.json*`: the modern native delete no longer removes it; file cleanup's orphan projection-cache category handles it. The legacy `reserveDeletion` / direct-filesystem fallbacks still clean it on a best-effort basis |
 | Index entries | `global.archivedSessionIds`, `tables.workspaces[*].sessionIds` |
 | Live store entry | the Host's in-memory session store, so a refresh stops listing it |
 
 The confirmation says how many related sessions will go with it whenever that
 count is above zero, and the success notice repeats the number.
+
+**Real-time deletion waits only for the native delete and announces removal.** On the modern
+path the plugin waits for `workspaceRegistry.deleteSession` to succeed (first releasing a live
+writer that blocks it when necessary), immediately announces `api-session/removed` once for
+every gone member, and returns. It does not synchronously evict the projection cache, enumerate
+or sweep residue directories, or clean spill for that session. The `workspace/session-deleted`
+listener likewise only announces removal and never touches caches or files. The unified file
+cleanup below handles those leftovers; legacy runtime fallbacks retain their existing cache
+and residue cleanup.
 
 **Subagent and side-conversation sessions are never offered separately.** A
 session is a *root* when its `origin` is neither `subagent` nor `side`, or when
@@ -136,22 +146,34 @@ promoted to a root orphan. Custom session ids are decoded from DSH's on-disk
 `~XXXX` segment encoding (for example `team:alpha` lives in `team~003Aalpha`);
 unknown directory names make destructive cleanup fail closed.
 
-### File cleanup (independent of session deletion)
+### File cleanup (unified safety net for global leftovers)
 
 The top switch offers **Sessions / File cleanup** and is shared by the Settings
-section and the sidebar page; Sessions remains the default. **Deleting a session
-is unchanged in both behaviour and UI.** Cleaning leftovers happens only in this
-explicit flow and never automatically as part of a session delete.
+section and the sidebar page; Sessions remains the default. Session deletion owns
+the session log and native indexes; file cleanup does not duplicate those steps and
+handles **global legacy, failure, externally deleted and unowned leftovers**, including
+projection-cache records that the modern native delete no longer evicts immediately.
 
-File cleanup has four category cards. Each must be scanned independently to show
-its count, total size and expandable details; tick the categories to clean, press
-**Delete selected** and confirm. The host **recomputes every candidate at delete
-time** rather than trusting the preview, rescans automatically afterwards and
-shows a result notice. Successful cleanup notices auto-dismiss after about three
+File cleanup keeps four category cards. A toolbar above them offers **Scan all** and
+**Clean all eligible**. Scan all scans the four categories in one request and shares one
+read-only inventory inside that request (session-id set, live snapshot, active spill root,
+attachment groups and reference scan). Clean all eligible ticks every fresh category that
+is not blocked by a safety gate and enters the same confirmation step; the confirmation
+button still has to be pressed. Per-category **Scan**, selection and deletion remain.
+The host **recomputes every candidate at delete time** rather than trusting the preview,
+rescans the selected categories automatically afterwards and shows a result notice.
+Successful cleanup notices auto-dismiss after about three
 seconds and always offer a close button; failure or partial-failure notices
 persist until dismissed or superseded, matching the Sessions notice behaviour.
 The timer pauses while the notice is hovered or focused. Failed items remain
 listed with a reason.
+
+The host increments a **cleanup generation** after every successful session delete or file
+cleanup. Settings and the sidebar may each mount a cleanup view; when any view deletes a
+session or finishes a cleanup, older previews in the other views are marked
+**"Preview is stale — scan again"**, their selections are cleared and deletion from stale
+data is disabled. Nothing rescans automatically, so a real-time delete never triggers an
+expensive log scan; press **Scan all** to restore fresh previews.
 
 The footer uses a fixed layout: the confirmation message occupies a permanently
 reserved line above fixed-width danger and cancel slots, so the button's position
@@ -164,19 +186,19 @@ or superseded, matching the Sessions cleanup notice behaviour.
 
 | Category | Candidate rule | Notes |
 |---|---|---|
-| Orphan spill files | `session-<first 12 hex of sha256(session id)>/` under the **current live `spillStore` root only**, and matching no existing session directory or live session | `dsh-spill-*` roots in the shared OS temp directory carry no home/process ownership marker, so unknown roots are left to DSH's own age sweep instead of risking another DSH home's live spill data; never removes the spill root itself; no age threshold |
-| Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts the in-memory record through `storageDomain` before removing files; surviving sessions are untouched |
+| Orphan spill files | `session-<first 12 hex of sha256(session id)>/` under the **current live `spillStore` root only**, matching no existing session directory or live session and referenced by no surviving session log or readable live state | `dsh-spill-*` roots in the shared OS temp directory carry no home/process ownership marker, so unknown roots are left to DSH's own age sweep instead of risking another DSH home's live spill data; never removes the spill root itself; no age threshold; blocked while any agent is running; refused if any surviving log is unreadable/unparseable or the persistence backend is unsupported; references are re-checked at delete time |
+| Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts the in-memory record through `storageDomain` before removing files; deleted-session records are handled here too because the modern native delete only transacts history/indexes; surviving sessions are untouched |
 | Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable, contains a newline-free line over 32M characters, or belongs to a non-JSONL persistence backend this scan cannot read; references and the 24-hour condition are re-checked at delete time |
-| Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file |
+| Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file; not blocked by the running-agent gate and judged only by the 24-hour mtime threshold |
 
-Scanning unreferenced attachments decompresses and validates every uncached surviving
+Scanning unreferenced attachments and orphan spill files decompresses and validates every uncached surviving
 session log. It uses a bounded worker pool (up to 8 workers, largest logs first, with an
 in-process sequential fallback when threads are unavailable); unchanged logs are cached
 in the host process by `size/mtime/ctime/inode`, while new or modified logs are rescanned
 and unreadable/unparseable logs are never cached. A cold scan can still take seconds on a
 large history; repeated scans are usually a few hundred milliseconds. The running-agent
 check and readable live-session state cover only the current DSH host process; do not run
-attachment cleanup while several hosts share the same DSH home.
+attachment or spill cleanup while several hosts share the same DSH home.
 
 **Not included:** the derived request-image cache `cache/attachments/request-images/`
 (recorded in [TODO.md](TODO.md) for later evaluation), `dsh-subprocess-*` logs,
@@ -227,15 +249,15 @@ waits for `connection`.
   `workspaceRegistry.unarchiveSession` and `Workspace.detachSession`; workspace
   lookups use `workspaceRegistry.resolveBySession(id)` on modern registries and
   fall back to walking `registry.list()` on older ones.
-- **The delete writes are ordered, and it is load-bearing.** On modern runtimes
-  the native history deletion happens first (after detaching a live writer and
-  evicting the cache); only after it succeeds are indexes pruned. Index pruning
-  itself remains: 1. detach from Workspace accounting, 2. announce
-  `api-session/removed`, 3. clear the archive entry (and pinned entry). On the
-  legacy path files are removed before the same index pruning. On either path a
-  failure before history deletion leaves indexes untouched for retry.
+- **Legacy runtime fallbacks keep the original write ordering.** Without native
+  `workspaceRegistry.deleteSession`, the plugin clears cache and history first; only
+  after history deletion succeeds does it prune indexes: 1. detach from Workspace
+  accounting, 2. announce `api-session/removed`, 3. clear the archive entry (and
+  pinned entry). If a legacy path fails before history deletion it leaves indexes
+  untouched for retry. The modern native path lets DSH prune history, workspace,
+  archive and pin state itself; the plugin does not prune them again.
 
-  Two separate traps explain it. The grouped list shows a session when a
+  Two separate traps explain the legacy path's index ordering. The grouped list shows a session when a
   workspace owns it *and* it is not archived — but the **ungrouped** bucket keys
   on the opposite (not owned), so detaching alone would relocate the row rather
   than hide it. And the archive set is what *hides* a session everywhere, so
@@ -288,15 +310,18 @@ waits for `connection`.
   dispatches `workspace/session-stop` to release live holders, takes every
   member's write lock, deletes stored history descendants-first, prunes header
   index/workspace/archive/pin state and emits `workspace/session-deleted`. The
-  plugin keeps its running-session veto, still evicts the projection cache and
-  announces `api-session/removed` once for every gone member. A listener on
-  `workspace/session-deleted` performs that cache cleanup and removal
-  announcement for externally initiated deletes and partial successes too. If a
+  plugin keeps its running-session veto; after a successful return it only
+  announces `api-session/removed` once for every gone member and returns
+  immediately, without waiting for projection-cache eviction, residue sweeps or
+  spill cleanup. A listener on `workspace/session-deleted` also updates the list
+  for externally initiated deletes and partial successes, but it only announces
+  removal and never touches caches or files. If a
   live root writer blocks the registry, the plugin detaches the live store entry
   and briefly retries; `WorkspaceUnknownSessionError` keeps the old idempotent
   stale-index cleanup. On alpha.1 or older runtimes without `deleteSession`, the
   plugin falls back to its per-target `SessionPersistence.reserveDeletion`
-  path (cross-process lock, native residue handling, live-writer detach/retry),
+  path (cross-process lock, native residue handling, live-writer detach/retry;
+  it still evicts cache and sweeps residue),
   and older still without that API keep the direct-filesystem path. Native
   `~deleting-*` residue directories are skipped by strict cleanup and left for
   the backend's next listing.
@@ -315,29 +340,33 @@ waits for `connection`.
   shell and no DSH process (see [Development](#development)). Removals are
   confined to the DSH home, symlinked directories are counted but never
   traversed, and `fs.rm` removes a symlink rather than what it points at.
-- **A live session is swept after being forgotten.** Since DSH `0.3.0`,
+- **Legacy fallbacks sweep a live session after forgetting it.** Since DSH `0.3.0`,
   disposing a session writes again: the projection cache re-puts its checkpoint
   on `session/disposed` and the JSONL persistence provider closes its writer,
   which drains one final time. Both can recreate exactly what the delete just
-  removed, so the delete re-checks and sweeps the residue instead of trusting
-  the first pass. Sessions that were not live skip it entirely.
+  removed, so the `reserveDeletion` and direct-filesystem fallbacks re-check and
+  sweep residue instead of trusting the first pass. The modern native delete
+  does not do this in the real-time path; projection cache records and other
+  residue that get rewritten are left to unified file cleanup.
 - **The on-disk layout this plugin reads is the JSONL one.** Session directories
   and their log headers remain the fallback lineage source and the fail-closed
   census for raw log scanning. A profile with a non-JSONL persistence backend can
   still load and use the archived list, but session deletion is explicitly
-  refused when `capabilities().delete` is false, and attachment cleanup is refused
-  because its raw scan cannot verify references stored only in a database.
+  refused when `capabilities().delete` is false, and attachment and spill cleanup are refused
+  because their raw scans cannot verify references stored only in a database.
 - **The projection cache is evicted through its owning domain, not by deleting
-  its file.** `session_projcache` is a *write-behind* store: the record lives in
+  its file.** Unified file cleanup (and legacy delete fallbacks) treats
+  `session_projcache` as follows. It is a *write-behind* store: the record lives in
   the storage domain's in-memory table and `<id>.json` is only its durable
   image. Removing the file alone left the record behind, so the next write-back
   — a 5 s checkpoint, a `turn/end`, or even the first cold read — wrote the file
-  straight back and the deletion silently came undone. The delete now calls
+  straight back and the deletion silently came undone. Cleanup therefore calls
   `storageDomain.get('session_projcache').table('sessions').delete(id)`, which
   drops both, and only then sweeps whatever files remain. This is the same rule
-  the index pruning already follows: **go through the live owner, not the file.**
+  legacy index pruning already follows: **go through the live owner, not the file.**
   A cached record is a cache rather than truth, so an absent or degraded domain
-  is not an error — the delete proceeds and simply removes the files.
+  is not an error for legacy deletes — they proceed and simply remove the files.
+  Unified cleanup reports a failure item and keeps it if it cannot evict the record.
 
 ## Known limitations
 
@@ -362,8 +391,11 @@ waits for `connection`.
   response still carries `live`, so the success notice says when a row will need a
   restart after all.
 
-  **The deletion itself is always complete** — data, cache record and every index
-  entry are gone; only the in-memory listing can lag.
+  **The modern native delete transaction itself is complete** — history, native
+  indexes and the in-memory listing are removed. That session's projection cache
+  and spill residue are no longer handled synchronously; unified file cleanup
+  handles them. Legacy fallbacks still best-effort clean cache, residue and indexes
+  during deletion.
 
 ## Development
 

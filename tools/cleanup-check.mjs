@@ -51,6 +51,8 @@ const STRINGS = {
     result4: '已删除 4 项',
     result1: '已删除 1 项',
     closeLabel: '关闭提示',
+    scanAll: '扫描全部',
+    selectAll: '清理全部可清理项',
   },
   en: {
     tabSessions: 'Sessions',
@@ -68,6 +70,8 @@ const STRINGS = {
     result4: 'deleted 4 item(s)',
     result1: 'deleted 1 item(s)',
     closeLabel: 'Dismiss notice',
+    scanAll: 'Scan all',
+    selectAll: 'Clean all eligible',
   },
 }[lang];
 const port = 9362;
@@ -332,11 +336,27 @@ await settle(250);
 const preserved = await cardState('spill');
 check('switching tabs preserves scan results and expanded details', preserved.summary !== null && preserved.summary.includes(STRINGS.found1) && preserved.detailsOpen === 'true', JSON.stringify(preserved));
 
-// 3. Select every category, confirm, delete, and rescan.
-for (const category of ['spill', 'projcache', 'attachments', 'staging']) {
-  await evaluate(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="${category}"]'); card.querySelector('input[type="checkbox"]').click(); })()`);
-  await settle(100);
-}
+// One-click scan all uses a single request and keeps all four previews fresh.
+const toolbar = JSON.parse(await evaluate(`(() => {
+  const scanAll = document.querySelector('.asdel-clean-scan-all');
+  const selectAll = document.querySelector('.asdel-clean-select-all');
+  return JSON.stringify({ scanAll: scanAll ? scanAll.textContent.trim() : null, selectAll: selectAll ? selectAll.textContent.trim() : null });
+})()`));
+check('the cleanup toolbar exposes Scan all and Clean all eligible', toolbar.scanAll === STRINGS.scanAll && toolbar.selectAll === STRINGS.selectAll, JSON.stringify(toolbar));
+await evaluate(`document.querySelector('.asdel-clean-scan-all').click()`);
+await waitFor(`(() => { const cards = [...document.querySelectorAll('.asdel-clean-card')]; return cards.length === 4 && cards.every((c) => { const b = c.querySelector('.asdel-clean-scan'); const s = c.querySelector('.asdel-clean-summary'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)} && s && s.textContent.includes(${JSON.stringify(STRINGS.found1)}); }); })()`, 30000, 'scan all categories');
+const afterScanAll = JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('.asdel-clean-card')].map((c) => ({ cat: c.getAttribute('data-clean-category'), summary: c.querySelector('.asdel-clean-summary') ? c.querySelector('.asdel-clean-summary').textContent : null, checked: c.querySelector('input[type="checkbox"]') ? c.querySelector('input[type="checkbox"]').checked : null })))`));
+check('Scan all refreshes every category preview', afterScanAll.length === 4 && afterScanAll.every((c) => c.summary && c.summary.includes(STRINGS.found1) && c.checked === false), JSON.stringify(afterScanAll));
+
+// One-click select-all-eligible enters the normal confirmation step.
+await evaluate(`document.querySelector('.asdel-clean-select-all').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.confirmYes)}; })()`, 2000, 'bulk select enters confirmation');
+const bulkSelected = JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('.asdel-clean-card input[type="checkbox"]')].map((c) => c.checked))`));
+check('Clean all eligible selects all four eligible categories and arms confirmation', bulkSelected.length === 4 && bulkSelected.every(Boolean), JSON.stringify(bulkSelected));
+await evaluate(`document.querySelector('.asdel-clean-slot-cancel .asdel-btn').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.delete4)}; })()`, 2000, 'bulk cancel to disarm');
+
+// 3. Confirm, delete, and rescan using the bulk-selected categories.
 /** Label and viewport rectangle of the footer's danger button. */
 async function primaryState() {
   return JSON.parse(await evaluate(`(() => {

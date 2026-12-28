@@ -282,6 +282,50 @@ try {
     JSON.stringify({ notice: scanNotice, withheldReported }),
   );
 
+  // Prepare a file-cleanup preview before deleting the session; the delete
+  // should bump the cleanup revision and mark that preview stale.
+  const openFilesTab = async () => evaluate(`(() => {
+    const tab = [...document.querySelectorAll('.asdel-tab')]
+      .find((b) => b.offsetParent !== null && (b.textContent || '').trim() === '文件清理');
+    if (!tab) return 'not-found';
+    tab.click();
+    return 'clicked';
+  })()`);
+  const openSessionsTab = async () => evaluate(`(() => {
+    const tab = [...document.querySelectorAll('.asdel-tab')]
+      .find((b) => b.offsetParent !== null && (b.textContent || '').trim() === '会话清理');
+    if (!tab) return 'not-found';
+    tab.click();
+    return 'clicked';
+  })()`);
+  check('the File cleanup tab can be opened before deleting', (await openFilesTab()) === 'clicked');
+  await settle(250);
+  const scanAllClicked = await evaluate(`(() => {
+    const clean = [...document.querySelectorAll('.asdel-clean')].find((x) => x.offsetParent !== null);
+    const b = clean && clean.querySelector('.asdel-clean-scan-all');
+    if (!b) return 'not-found';
+    b.click();
+    return 'clicked';
+  })()`);
+  let scanAllReady = false;
+  const previewDeadline = Date.now() + 15000;
+  while (Date.now() < previewDeadline) {
+    scanAllReady = await evaluate(`(() => {
+      const clean = [...document.querySelectorAll('.asdel-clean')].find((x) => x.offsetParent !== null);
+      if (!clean) return false;
+      const cards = [...clean.querySelectorAll('.asdel-clean-card')];
+      return cards.length === 4 && cards.every((c) => {
+        const b = c.querySelector('.asdel-clean-scan');
+        return b && b.textContent.trim() === '重新扫描';
+      });
+    })()`);
+    if (scanAllReady) break;
+    await settle(150);
+  }
+  check('Scan all completes a file-cleanup preview before the session delete', scanAllClicked === 'clicked' && scanAllReady, JSON.stringify({ scanAllClicked, scanAllReady }));
+  check('the Sessions tab can be reopened', (await openSessionsTab()) === 'clicked');
+  await settle(250);
+
   // Arm the parent and read the confirmation copy.
   const parentAt = titles.indexOf(PARENT);
   check('armed the family head', (await evaluate(`window.__asdel.clickAt(${parentAt}, '删除')`)) === 'clicked');
@@ -318,9 +362,52 @@ try {
   })()`));
   check(
     'deleting a session does not jump focus into the search box',
-    focusAfterDelete.type !== 'search' && !/(^|\\s)asdel-search(\\s|$)/.test(focusAfterDelete.cls),
+    focusAfterDelete.type !== 'search' && !/(^|\s)asdel-search(\s|$)/.test(focusAfterDelete.cls),
     JSON.stringify(focusAfterDelete),
   );
+
+  check('the File cleanup tab can be reopened after deleting', (await openFilesTab()) === 'clicked');
+  await settle(300);
+  const stalePreview = JSON.parse(await evaluate(`(() => {
+    const clean = [...document.querySelectorAll('.asdel-clean')].find((x) => x.offsetParent !== null);
+    if (!clean) return JSON.stringify({ exists: false });
+    const cards = [...clean.querySelectorAll('.asdel-clean-card')];
+    return JSON.stringify({
+      exists: true,
+      stale: cards.map((c) => { const b = c.querySelector('.asdel-clean-blocked'); return b ? b.textContent : ''; }),
+      controls: clean.querySelectorAll('.asdel-clean-check').length,
+    });
+  })()`));
+  check(
+    'deleting a session marks older file-cleanup previews stale',
+    stalePreview.exists === true && stalePreview.stale.length === 4
+      && stalePreview.stale.every((text) => /预览已过期|Preview is stale/.test(String(text)))
+      && stalePreview.controls === 0,
+    JSON.stringify(stalePreview),
+  );
+  const rescanAllClicked = await evaluate(`(() => {
+    const clean = [...document.querySelectorAll('.asdel-clean')].find((x) => x.offsetParent !== null);
+    const b = clean && clean.querySelector('.asdel-clean-scan-all');
+    if (!b) return 'not-found';
+    b.click();
+    return 'clicked';
+  })()`);
+  let rescanAllFresh = false;
+  const rescanDeadline = Date.now() + 15000;
+  while (Date.now() < rescanDeadline) {
+    rescanAllFresh = await evaluate(`(() => {
+      const clean = [...document.querySelectorAll('.asdel-clean')].find((x) => x.offsetParent !== null);
+      if (!clean) return false;
+      const cards = [...clean.querySelectorAll('.asdel-clean-card')];
+      return cards.length === 4 && cards.every((c) => {
+        const b = c.querySelector('.asdel-clean-scan');
+        return b && b.textContent.trim() === '重新扫描';
+      }) && !/预览已过期|Preview is stale/.test(clean.textContent || '');
+    })()`);
+    if (rescanAllFresh) break;
+    await settle(150);
+  }
+  check('Scan all clears stale previews after the session delete', rescanAllClicked === 'clicked' && rescanAllFresh, JSON.stringify({ rescanAllClicked, rescanAllFresh }));
 
   console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));
   ws.close();

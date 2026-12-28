@@ -38,20 +38,26 @@ rejection with reservation release, legacy fallback when `reserveDeletion` is
 absent, `~deleting-*` residue skipping, and the newer
 `workspaceRegistry.deleteSession` path (side-conversation descendants,
 running-side veto, live-writer detach/retry, event-driven/idempotent
-`workspace/session-deleted` cache + removal cleanup, unknown-id fallback and
+announcement through both the RPC and `workspace/session-deleted`, deferred
+projection-cache cleanup left for the unified flow, unknown-id fallback and
 native failure reporting). It also covers native `sessionPersistence.list()`
 lineage (including sessions omitted by the native list), direct
 `workspaceRegistry.resolveBySession()` lookup, and fail-closed guards for
 non-JSONL persistence in attachment/projection-cache cleanup. It
 also drives all four `cleanupScan`/`cleanupDelete` categories: orphan spill
 directories under the **active `spillStore` root only** (unproven default/foreign
-roots stay untouched), orphan projection records (including byte accounting when
+roots stay untouched, references from surviving logs and live state protect
+otherwise-orphan directories, running agents block the scan), orphan projection
+records (including byte accounting when
 the storage domain deletes the file itself), unreferenced attachments (log + live
 references, 24-hour grace, running-agent block, alias grouping, re-check at
 delete time, 32M-character line cap) and expired staging files, plus fail-closed
 behaviour for unreadable logs and missing compressed streams (sequence and
 worker-pool paths). A multi-log case covers the parallel worker scan path and
-per-log cache invalidation. It asserts that no PowerShell transport has crept
+per-log cache invalidation. Shared-inventory and generation cases assert that a
+multi-category scan calls `sessionPersistence.list()` once, that batch scan and
+delete carry a monotonically increasing revision, and that session deletion also
+advances it. It asserts that no PowerShell transport has crept
 back into the module.
 
 ```bash
@@ -83,8 +89,9 @@ node tools/route-check.mjs
 Plants one old candidate in each cleanup category under an isolated DSH home and
 the host's live spill root, opens the plugin's sidebar page, and drives the real
 cleanup view: the shared Sessions / File cleanup switch, each category's Scan
-preview and expanded details, tab-switch state preservation, disarming on a
-rescan while armed, selecting categories, confirmation, Delete, immediate capture
+preview and expanded details, tab-switch state preservation, the one-click
+**Scan all** and **Clean all eligible** toolbar (including auto-selection and
+confirmation), per-category disarming on a rescan while armed, confirmation, Delete, immediate capture
 of the result notice before slow rescans, deletion of fixtures, and preservation
 of fresh within-grace objects. It asserts the footer danger button keeps the
 exact same rectangle across arm/cancel/re-arm at **1280, 800 and 520 px** (so
@@ -150,7 +157,10 @@ and asserts that the scan lists only the two roots, that it reports the withheld
 related children, that the confirmation names the three-session count, and that
 confirming removes parent **and** all subagent/side children while leaving the
 control root alone. It also asserts that a successful row deletion does not
-move focus into the search box. Everything it plants is deleted in a `finally`.
+move focus into the search box. Before deleting it completes a file-cleanup
+preview, then verifies that the delete marks every old preview stale and
+disables its controls, and that **Scan all** restores fresh previews. Everything
+it plants is deleted in a `finally`.
 
 ```bash
 node tools/subagent-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" [dshHome]
