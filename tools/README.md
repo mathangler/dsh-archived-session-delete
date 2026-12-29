@@ -123,6 +123,20 @@ script plants into the newest existing `dsh-spill-XXXXXX` root under `spillRoot`
 running it. To exercise English, run a throwaway profile whose locale preference
 is `en` and pass `en`.
 
+## `scroll-focus-check.mjs` — real browser, long orphan list
+
+Plants many compressed orphan sessions in a throwaway DSH home and opens the
+sidebar page. It scrolls the list far down, then asserts that closing a notice
+(manually and by auto-dismiss) and deleting a row do not focus the search input
+and do not jump the page back to the top. It
+removes only its own fixture session directories in a `finally`.
+
+```bash
+node tools/scroll-focus-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" "<dshHome>"
+```
+
+It writes fixtures into the given DSH home, so use a throwaway home and profile.
+
 ## `orphan-path-check.mjs` — real browser, needs a running Harness
 
 Reproduces the exact sequence reported from the UI: delete one **orphan**, then

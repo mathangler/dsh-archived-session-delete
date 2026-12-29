@@ -568,6 +568,19 @@ check('the close target is at least 24x24 px', closeBox.w >= 24 && closeBox.h >=
 await evaluate(`document.querySelector('.asdel-clean-result .asdel-notice-close').click()`);
 await settle(150);
 check('clicking the close button dismisses the result immediately', await evaluate(`document.querySelector('.asdel-clean-result') === null`));
+const focusAfterResultClose = JSON.parse(await evaluate(`(() => {
+  const active = document.activeElement;
+  return JSON.stringify({
+    type: active ? active.getAttribute('type') : null,
+    cls: active ? String(active.className || '') : '',
+    label: active ? active.getAttribute('aria-label') : null,
+  });
+})()`));
+check(
+  'closing a cleanup result does not move focus to the delete button or search',
+  focusAfterResultClose.type !== 'search' && !/\basdel-btn-danger\b/.test(focusAfterResultClose.cls),
+  JSON.stringify(focusAfterResultClose),
+);
 
 // Wait for the four automatic rescans AFTER capturing/closing the notice.
 await waitFor(`(() => { const cards = [...document.querySelectorAll('.asdel-clean-card')]; return cards.length === 4 && cards.every((c) => { const b = c.querySelector('.asdel-clean-scan'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)}; }); })()`, 30000, 'rescan after first cleanup');

@@ -87,6 +87,8 @@ seconds and offer a close button, while a failure stays until you close it or th
 next notice replaces it. The notice is the section's last child, so it is added
 *after* every row rather than pushing one down — **no row ever moves because a
 result was reported**. The area is an `aria-live` region.
+Closing a notice (manually or through auto-dismiss) never moves focus to the
+search box and never scrolls the list back to the top.
 
 Below the list, **Orphan sessions** is separated by a divider and offers a
 **Scan** button. The scan walks every session directory, so it runs on demand
