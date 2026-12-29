@@ -324,8 +324,23 @@ const styles = JSON.parse(await evaluate(`(() => {
   const checkbox = document.querySelector('.asdel-clean-check input');
   const checkboxStyle = getComputedStyle(checkbox);
   const checkboxRect = checkbox.getBoundingClientRect();
-  const close = document.querySelector('.asdel-notice-close');
+  const probeRadius = (token, fallback) => {
+    const element = document.createElement('div');
+    element.style.position = 'absolute';
+    element.style.visibility = 'hidden';
+    element.style.borderRadius = 'var(' + token + ', ' + fallback + ')';
+    document.body.appendChild(element);
+    const value = getComputedStyle(element).borderRadius;
+    element.remove();
+    return value;
+  };
   return JSON.stringify({
+    expected: {
+      sm: probeRadius('--dsw-radius-sm', '8px'),
+      md: probeRadius('--dsw-radius-md', '12px'),
+      xl: probeRadius('--dsw-radius-xl', '20px'),
+      xs: probeRadius('--dsw-radius-xs', '4px'),
+    },
     button: { height: buttonRect.height, radius: buttonStyle.borderRadius, fontSize: buttonStyle.fontSize, paddingLeft: buttonStyle.paddingLeft, boxShadow: buttonStyle.boxShadow },
     tabs: { radius: tabsStyle.borderRadius, indicator: tabs.querySelector('.asdel-tabs-indicator') !== null },
     tab: { fontSize: tabStyle.fontSize, lineHeight: tabStyle.lineHeight, fontWeight: tabStyle.fontWeight, height: tab.getBoundingClientRect().height },
@@ -334,26 +349,26 @@ const styles = JSON.parse(await evaluate(`(() => {
   });
 })()`));
 check(
-  'buttons use the DSH compact outline geometry',
-  Math.abs(styles.button.height - 28) < 0.01 && styles.button.radius === '8px'
+  'buttons use the DSH compact outline geometry and radius token',
+  Math.abs(styles.button.height - 28) < 0.01 && styles.button.radius === styles.expected.sm
     && styles.button.fontSize === '12px' && styles.button.paddingLeft === '10px'
     && styles.button.boxShadow.includes('inset'),
-  JSON.stringify(styles.button),
+  JSON.stringify({ actual: styles.button, expectedRadius: styles.expected.sm }),
 );
 check(
-  'the tabs use the DSH segmented-control geometry',
-  styles.tabs.radius === '12px' && styles.tabs.indicator === true
+  'the tabs use the DSH segmented-control geometry and radius token',
+  styles.tabs.radius === styles.expected.md && styles.tabs.indicator === true
     && styles.tab.fontSize === '13px' && styles.tab.lineHeight === '20px'
     && styles.tab.fontWeight === '500' && Math.abs(styles.tab.height - 28) < 0.01,
-  JSON.stringify({ tabs: styles.tabs, tab: styles.tab }),
+  JSON.stringify({ tabs: styles.tabs, tab: styles.tab, expectedRadius: styles.expected.md }),
 );
 check(
   'cards and checkboxes use the DSH settings surface and control tokens',
-  styles.card.radius === '20px' && styles.card.borderStyle === 'solid'
+  styles.card.radius === styles.expected.xl && styles.card.borderStyle === 'solid'
     && styles.checkbox.appearance === 'none'
     && Math.abs(styles.checkbox.width - 16) < 0.01 && Math.abs(styles.checkbox.height - 16) < 0.01
-    && styles.checkbox.radius === '4px',
-  JSON.stringify({ card: styles.card, checkbox: styles.checkbox }),
+    && styles.checkbox.radius === styles.expected.xs,
+  JSON.stringify({ card: styles.card, checkbox: styles.checkbox, expected: styles.expected }),
 );
 // Expand the spill details and assert the displayed name and metadata.
 await evaluate(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="spill"]'); card.querySelector('.asdel-link').click(); })()`);

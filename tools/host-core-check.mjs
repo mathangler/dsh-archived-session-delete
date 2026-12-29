@@ -184,6 +184,14 @@ function plantedBytes(id, filler, extra) {
   return Buffer.byteLength(headerLine(id, extra)) + filler + 16;
 }
 
+/** Write a fixture file with an mtime older than the cleanup grace period. */
+function writeAgedFile(path, data) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data);
+  const aged = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  utimesSync(path, aged, aged);
+}
+
 function plant(id, bytes, extra) {
   const dir = join(home, 'sessions', PROJECT, id);
   mkdirSync(join(dir, 'sub'), { recursive: true });
@@ -1237,8 +1245,83 @@ try {
         && failedEviction.failures.some((item) => /eviction failed/.test(String(item.error))),
       JSON.stringify(failedEviction),
     );
+    const BATCH_ONE = 'session-95000000-0000-4000-8000-000000000011';
+    const BATCH_TWO = 'session-95000000-0000-4000-8000-000000000012';
+    const pcDir = join(cacheBytesHome, 'storages', 'session_projcache', 'sessions');
+    writeFileSync(join(pcDir, BATCH_ONE + '.json'), '12345');
+    writeFileSync(join(pcDir, BATCH_TWO + '.json'), '1234567');
+    const batchRecords = new Set([BATCH_ONE, BATCH_TWO]);
+    let batchCalls = 0;
+    let singleCalls = 0;
+    const batchDomain = {
+      get: (name) => (name === 'session_projcache'
+        ? {
+          table: (tableName) => (tableName === 'sessions'
+            ? {
+              keys() { return batchRecords.values(); },
+              get(key) { return batchRecords.has(key) ? {} : undefined; },
+              async deleteMany(keys) {
+                batchCalls += 1;
+                let removed = 0;
+                for (const key of keys) {
+                  if (!batchRecords.delete(key)) continue;
+                  removed += 1;
+                  rmSync(join(pcDir, key + '.json'), { force: true });
+                }
+                return removed;
+              },
+              async delete() {
+                singleCalls += 1;
+                return false;
+              },
+            }
+            : undefined),
+        }
+        : undefined),
+    };
+    const batchHandlers = createHandlers(
+      { get: (name) => (name === 'storageDomain' ? batchDomain : undefined) },
+      { dshHome: cacheBytesHome },
+    );
+    const batchPreview = await batchHandlers.cleanupScan({ category: 'projcache' });
+    const batchDelete = await batchHandlers.cleanupDelete({ categories: ['projcache'] });
+    check(
+      'projection-cache cleanup evicts several records in one batch when deleteMany is available',
+      batchPreview.ok === true && batchPreview.count === 2
+        && batchDelete.ok === true && batchDelete.deleted === 2 && batchDelete.bytes === 12
+        && batchCalls === 1 && singleCalls === 0 && batchRecords.size === 0,
+      JSON.stringify({ batchPreview, batchDelete, batchCalls, singleCalls, remaining: [...batchRecords] }),
+    );
   } finally {
     rmSync(cacheBytesHome, { recursive: true, force: true });
+  }
+
+  // --- attachment root comes from the active LocalAttachmentStore ----------
+  console.log('\nattachment root from service');
+  const customRootHome = mkdtempSync(join(tmpdir(), 'asdel-custom-attach-root-'));
+  try {
+    const customAttachments = join(customRootHome, 'configured-attachments');
+    const customDigest = createHash('sha256').update('custom-root-image').digest('hex');
+    const customObject = join(customAttachments, 'objects', customDigest.slice(0, 2), customDigest);
+    writeAgedFile(customObject, 'custom attachment object');
+    const customRootHandlers = createHandlers(
+      { get: (name) => (name === 'attachments' ? { root: customAttachments } : undefined) },
+      { dshHome: customRootHome },
+    );
+    const customScan = await customRootHandlers.cleanupScan({ category: 'attachments' });
+    check(
+      'attachment scanning reads the active LocalAttachmentStore root',
+      customScan.ok === true && customScan.count === 1 && customScan.items[0].key === customDigest,
+      JSON.stringify(customScan),
+    );
+    const customDelete = await customRootHandlers.cleanupDelete({ categories: ['attachments'] });
+    check(
+      'attachment deletion removes the object under the active store root',
+      customDelete.ok === true && customDelete.deleted === 1 && !existsSync(customObject),
+      JSON.stringify(customDelete),
+    );
+  } finally {
+    rmSync(customRootHome, { recursive: true, force: true });
   }
 
   // --- P0: native SessionPersistence.reserveDeletion -------------------------
@@ -1948,6 +2031,171 @@ try {
     );
   } finally {
     rmSync(spillRefHome, { recursive: true, force: true });
+  }
+
+  console.log('\nspill file attachment references');
+  const spillAttachHome = mkdtempSync(join(tmpdir(), 'asdel-spill-attach-'));
+  try {
+    const ATT_SURVIVOR = 'session-99200000-0000-4000-8000-000000000001';
+    const activeRoot = join(spillAttachHome, 'active-spill');
+    const oldTemp = join(spillAttachHome, 'os-temp');
+    const oldRoot = join(oldTemp, 'dsh-spill-OLD001');
+    mkdirSync(oldTemp, { recursive: true });
+    const activeHash = '111111111111';
+    const oldHash = '222222222222';
+    const orphanHash = '333333333333';
+    const digestFor = (label) => createHash('sha256').update(label).digest('hex');
+    const activeDigest = digestFor('spill-file-active-image');
+    const oldDigest = digestFor('spill-file-old-root-image');
+    const orphanDigest = digestFor('spill-file-unreferenced-image');
+    const mutableDigest = digestFor('spill-file-mutable-image');
+    const deleteDigest = digestFor('spill-file-delete-image');
+    const attachmentPath = (digest) => join(spillAttachHome, 'attachments', 'v1', 'objects', digest.slice(0, 2), digest);
+    for (const digest of [activeDigest, oldDigest, orphanDigest, mutableDigest, deleteDigest]) {
+      writeAgedFile(attachmentPath(digest), 'attachment bytes');
+    }
+    const activeSpillFile = join(activeRoot, 'session-' + activeHash, 'full.txt');
+    const oldSpillFile = join(oldRoot, 'session-' + oldHash, 'full.txt');
+    const orphanSpillFile = join(activeRoot, 'session-' + orphanHash, 'orphan.txt');
+    writeAgedFile(activeSpillFile, 'full active result\n[Image: ' + JSON.stringify(attachmentPath(activeDigest)) + ']\n');
+    writeAgedFile(oldSpillFile, 'full old result\n[Image: ' + JSON.stringify(attachmentPath(oldDigest)) + ']\n');
+    writeAgedFile(orphanSpillFile, 'full orphan result\n[Image: ' + JSON.stringify(attachmentPath(orphanDigest)) + ']\n');
+    const survivorDir = join(spillAttachHome, 'sessions', PROJECT, ATT_SURVIVOR);
+    mkdirSync(survivorDir, { recursive: true });
+    const notice = (file) => JSON.stringify({
+      data: { text: 'Omitted 1 images. Full formatted result stored at: ' + file + '. Use read with offset/limit to inspect it.' },
+    });
+    writeFileSync(
+      join(survivorDir, 'session.v4.jsonl'),
+      headerLine(ATT_SURVIVOR, {}) + notice(activeSpillFile) + '\n' + notice(oldSpillFile) + '\n',
+    );
+    const spillAttachHandlers = createHandlers(
+      { get: (name) => (name === 'spillStore' ? { root: activeRoot } : undefined) },
+      { dshHome: spillAttachHome, tmpdir: oldTemp },
+    );
+    const firstAttach = await spillAttachHandlers.cleanupScan({ category: 'attachments' });
+    const firstAttachKeys = firstAttach.ok === true ? firstAttach.items.map((item) => item.key) : [];
+    check(
+      'an attachment referenced only from an active-root spill file is withheld',
+      firstAttach.ok === true && firstAttachKeys.indexOf(activeDigest) === -1,
+      JSON.stringify({ status: firstAttach.ok, items: firstAttachKeys, error: firstAttach.error }),
+    );
+    check(
+      'an attachment referenced only from a prior default-root spill file is withheld',
+      firstAttach.ok === true && firstAttachKeys.indexOf(oldDigest) === -1,
+      JSON.stringify({ status: firstAttach.ok, items: firstAttachKeys, error: firstAttach.error }),
+    );
+    check(
+      'attachments referenced only by an unreferenced spill directory are not protected',
+      firstAttach.ok === true && firstAttachKeys.indexOf(orphanDigest) !== -1 && firstAttachKeys.indexOf(deleteDigest) !== -1,
+      JSON.stringify(firstAttachKeys),
+    );
+    writeFileSync(
+      activeSpillFile,
+      readFileSync(activeSpillFile, 'utf8') + '\n[Image: ' + JSON.stringify(attachmentPath(mutableDigest)) + ']\n',
+    );
+    const secondAttach = await spillAttachHandlers.cleanupScan({ category: 'attachments' });
+    const secondAttachKeys = secondAttach.ok === true ? secondAttach.items.map((item) => item.key) : [];
+    check(
+      'changing a referenced spill file invalidates its cached attachment references',
+      secondAttach.ok === true && secondAttachKeys.indexOf(mutableDigest) === -1
+        && secondAttachKeys.indexOf(activeDigest) === -1 && secondAttachKeys.indexOf(deleteDigest) !== -1,
+      JSON.stringify({ status: secondAttach.ok, items: secondAttachKeys, error: secondAttach.error }),
+    );
+    const spillAttachDelete = await spillAttachHandlers.cleanupDelete({ categories: ['attachments'] });
+    check(
+      'attachment cleanup keeps spill-referenced objects and removes only truly unreferenced ones',
+      spillAttachDelete.ok === true && spillAttachDelete.failed === 0
+        && existsSync(attachmentPath(activeDigest)) && existsSync(attachmentPath(oldDigest))
+        && existsSync(attachmentPath(mutableDigest))
+        && !existsSync(attachmentPath(orphanDigest)) && !existsSync(attachmentPath(deleteDigest)),
+      JSON.stringify(spillAttachDelete),
+    );
+  } finally {
+    rmSync(spillAttachHome, { recursive: true, force: true });
+  }
+
+  console.log('\nspill file reference failures');
+  const spillFailHome = mkdtempSync(join(tmpdir(), 'asdel-spill-attach-fail-'));
+  try {
+    const FAIL_SURVIVOR = 'session-99300000-0000-4000-8000-000000000001';
+    const failRoot = join(spillFailHome, 'active-spill');
+    const failHash = '444444444444';
+    const failDigest = createHash('sha256').update('locked-spill-image').digest('hex');
+    const failAttachment = join(spillFailHome, 'attachments', 'v1', 'objects', failDigest.slice(0, 2), failDigest);
+    writeAgedFile(failAttachment, 'locked image bytes');
+    const lockedSpillFile = join(failRoot, 'session-' + failHash, 'locked.txt');
+    writeAgedFile(lockedSpillFile, 'full result\n[Image: ' + JSON.stringify(failAttachment) + ']\n');
+    const failSessionDir = join(spillFailHome, 'sessions', PROJECT, FAIL_SURVIVOR);
+    mkdirSync(failSessionDir, { recursive: true });
+    writeFileSync(
+      join(failSessionDir, 'session.v4.jsonl'),
+      headerLine(FAIL_SURVIVOR, {}) + JSON.stringify({
+        data: { text: 'Full formatted result stored at: ' + lockedSpillFile + '. Use read to inspect it.' },
+      }) + '\n',
+    );
+    chmodSync(lockedSpillFile, 0o000);
+    let failFileDenied = false;
+    try {
+      readFileSync(lockedSpillFile);
+    } catch (error) {
+      failFileDenied = true;
+    }
+    if (!failFileDenied) {
+      console.log('  skip unreadable referenced-spill-file case — this platform/user still reads mode 000');
+    } else {
+      const failHandlers = createHandlers(
+        { get: (name) => (name === 'spillStore' ? { root: failRoot } : undefined) },
+        { dshHome: spillFailHome, tmpdir: join(spillFailHome, 'os-temp') },
+      );
+      const failScan = await failHandlers.cleanupScan({ category: 'attachments' });
+      check(
+        'an unreadable referenced spill file refuses attachment scanning',
+        failScan.ok === false && /referenced spill file/i.test(String(failScan.error)),
+        JSON.stringify(failScan),
+      );
+      const failDelete = await failHandlers.cleanupDelete({ categories: ['attachments'] });
+      const failDeleteText = String(failDelete.error
+        || (Array.isArray(failDelete.failures) && failDelete.failures[0] ? failDelete.failures[0].error : ''));
+      check(
+        'an unreadable referenced spill file refuses attachment deletion',
+        failDelete.ok === false && /referenced spill file/i.test(failDeleteText) && existsSync(failAttachment),
+        JSON.stringify(failDelete),
+      );
+    }
+    chmodSync(lockedSpillFile, 0o600);
+    const symlinkTarget = join(spillFailHome, 'outside-dir');
+    mkdirSync(symlinkTarget, { recursive: true });
+    const linkPath = join(failRoot, 'session-' + failHash, 'linked-outside');
+    let symlinkMade = false;
+    try {
+      symlinkSync(symlinkTarget, linkPath, 'junction');
+      symlinkMade = true;
+    } catch (error) {
+      console.log('  skip non-regular referenced-spill case — this platform refused the link: ' + error.code);
+    }
+    if (symlinkMade) {
+      const linkHandlers = createHandlers(
+        { get: (name) => (name === 'spillStore' ? { root: failRoot } : undefined) },
+        { dshHome: spillFailHome, tmpdir: join(spillFailHome, 'os-temp') },
+      );
+      const linkScan = await linkHandlers.cleanupScan({ category: 'attachments' });
+      check(
+        'a non-regular entry in a referenced spill directory refuses attachment scanning',
+        linkScan.ok === false && /non-regular entry/i.test(String(linkScan.error)),
+        JSON.stringify(linkScan),
+      );
+      const linkDelete = await linkHandlers.cleanupDelete({ categories: ['attachments'] });
+      const linkDeleteText = String(linkDelete.error
+        || (Array.isArray(linkDelete.failures) && linkDelete.failures[0] ? linkDelete.failures[0].error : ''));
+      check(
+        'a non-regular entry in a referenced spill directory refuses attachment deletion',
+        linkDelete.ok === false && /non-regular entry/i.test(linkDeleteText) && existsSync(failAttachment),
+        JSON.stringify(linkDelete),
+      );
+    }
+  } finally {
+    rmSync(spillFailHome, { recursive: true, force: true });
   }
 
   console.log('\nshared cleanup inventory and revision');

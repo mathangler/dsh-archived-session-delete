@@ -13,13 +13,13 @@ DSH 本身没有删除会话的能力——归档只是把会话隐藏起来，G
 
 ## 环境要求
 
-- DSH `0.4.0-rc.1`（同时保留 `0.3.x`、`0.2.x` 旧运行时回退）
+- DSH `0.4.1-alpha.1`（同时保留旧运行时回退）
 - Node.js `>=20`
 - `web` profile（本插件包含浏览器端）
 - **Windows、macOS 或 Linux** —— 不需要 PowerShell/`pwsh`，也不需要 POSIX shell
   （见[平台支持](#平台支持)）
 
-已验证：DSH `0.4.0-rc.1`、pnpm `12.30.1`。
+已验证：DSH `0.4.1-alpha.1`、pnpm `12.30.1`。
 
 ## 安装
 
@@ -149,8 +149,8 @@ dsh plugin --profile web remove dsh-archived-session-delete
 | 类别 | 候选条件 | 说明 |
 |---|---|---|
 | 无主溢写临时文件 | 仅当前宿主 live `spillStore` 服务暴露的溢写根目录下的 `session-<sha256(会话 id) 前 12 位>/`，不匹配任何现存会话目录或当前 live session，且未被任何现存会话日志或可读 live 状态引用 | 共享系统临时目录中的 `dsh-spill-*` 没有 home/进程归属标记，无法证明归属的目录不删除（交给 DSH 自己的启动清扫），避免误删另一个 DSH home 的活跃会话临时文件；不删除根目录本身；不设年龄门槛；有运行中的 agent 时禁止扫描/删除；任一存活日志不可读/无法解析/属于不支持的持久化后端时保守拒绝；删除时重新验证引用 |
-| 无主投影缓存 | `storages/session_projcache/sessions/<id>.json*`，且 id 已无对应现存会话 | 通过 `storageDomain` 驱逐内存记录后再删文件；已删会话留下的记录（现代原生删除只做历史/索引事务）也由这里清理；仍存在的会话不受影响 |
-| 无引用附件 | `attachments/v1/` 的 `objects/`、`file-objects/`、`files/` 中，不被任何现存会话日志（或可读到的 live 会话状态）引用，且最后修改超过 24 小时的对象 | 有运行中的 agent 时禁止扫描/删除；任一现存会话日志不可读、无法解析、含超过 3200 万字符的无换行单行，或属于本扫描无法读取的非 JSONL 持久化后端时保守拒绝并报错；删除时重新验证引用与 24 小时条件 |
+| 无主投影缓存 | `storages/session_projcache/sessions/<id>.json*`，且 id 已无对应现存会话 | 通过 `storageDomain` 驱逐内存记录后再删文件：表支持 `deleteMany` 时批量驱逐内存中的记录，不可用或失败时退回逐项 `delete` 并保留每项失败；已删会话留下的记录（现代原生删除只做历史/索引事务）也由这里清理；仍存在的会话不受影响 |
+| 无引用附件 | 当前附件存储根（优先使用活动 `LocalAttachmentStore.root`，旧上下文退回 `attachments/v1/`）的 `objects/`、`file-objects/`、`files/` 中，不被任何现存会话日志（或可读到的 live 会话状态）引用，也不被被引用的 spill 完整结果文件引用，且最后修改超过 24 小时的对象 | 有运行中的 agent 时禁止扫描/删除；任一现存会话日志不可读、无法解析、含超过 3200 万字符的无换行单行，或属于本扫描无法读取的非 JSONL 持久化后端时保守拒绝并报错；被引用的 spill 文件不可读或包含非普通条目时同样拒绝；删除时重新验证引用与 24 小时条件 |
 | 过期附件暂存文件 | `attachments/v1/tmp/` 中最后修改超过 24 小时的残留文件 | 正常上传结束后暂存会自行清理，此类别通常为空；不受运行中 agent 门槛阻断，只按 24 小时 mtime 判定 |
 
 扫描「无引用附件」与「无主溢写临时文件」都要解压并校验全部未缓存的现存会话日志。实现使用有界 worker 线程池
@@ -159,6 +159,13 @@ dsh plugin --profile web remove dsh-archived-session-delete
 无法读取或解析的日志不会被缓存。首次冷扫描仍可能是秒级，但重复扫描通常只需几百毫秒；
 运行中的 agent 检测与可读到的 live 会话状态都只覆盖当前 DSH 宿主进程，请勿在同一个
 DSH home 同时运行多个宿主时执行附件或溢写清理。
+
+`dsh-spill-policy` 会把超过 token 预算的工具结果写成完整结果文件，并在其中记录被省略图片的附件路径；
+会话日志可能只剩 spill 路径。因此附件引用扫描还会**只读**检查被存活会话引用的 spill 目录中的普通文件，
+从其内容（包括不带 `sha256:` 前缀的 64 位附件摘要）收集附件引用，并按 `size/mtime/ctime/inode` 缓存结果。
+扫描范围为活动 `spillStore` 根和操作系统临时目录下当前用户拥有的历史默认 `dsh-spill-*` 根；
+不会删除这些历史根或其中的 spill 文件。任一被引用 spill 文件不可读，或引用的 spill 目录含符号链接等非普通条目时，
+附件清理保守拒绝。未被任何存活会话引用的 spill 目录不会保护其中的附件。
 
 **不纳入本次清理：** 请求图片派生缓存 `cache/attachments/request-images/`（已记入
 [TODO.md](TODO.md) 供后续评估）、`dsh-subprocess-*` 子进程输出日志、Office Kit 输出文件、

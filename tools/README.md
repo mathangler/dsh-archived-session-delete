@@ -50,11 +50,16 @@ roots stay untouched, references from surviving logs and live state protect
 otherwise-orphan directories, running agents block the scan), orphan projection
 records (including byte accounting when
 the storage domain deletes the file itself), unreferenced attachments (log + live
-references, 24-hour grace, running-agent block, alias grouping, re-check at
-delete time, 32M-character line cap) and expired staging files, plus fail-closed
+references, references found only inside spill full-result files under active and
+prior default spill roots, spill-file cache invalidation, 24-hour grace,
+running-agent block, alias grouping, re-check at delete time, 32M-character line
+cap) and expired staging files, plus fail-closed
 behaviour for unreadable logs and missing compressed streams (sequence and
 worker-pool paths). A multi-log case covers the parallel worker scan path and
-per-log cache invalidation. Shared-inventory and generation cases assert that a
+per-log cache invalidation. It also covers batch projection-cache eviction via
+`deleteMany`, reading the attachment root from the active attachment service,
+and fail-closed referenced spill files (unreadable files and non-regular entries
+such as links). Shared-inventory and generation cases assert that a
 multi-category scan calls `sessionPersistence.list()` once, that batch scan and
 delete carry a monotonically increasing revision, and that session deletion also
 advances it. It asserts that no PowerShell transport has crept
@@ -94,7 +99,8 @@ preview and expanded details, tab-switch state preservation, the one-click
 confirmation), per-category disarming on a rescan while armed, confirmation, Delete, immediate capture
 of the result notice before slow rescans, deletion of fixtures, and preservation
 of fresh within-grace objects. It asserts the computed official control geometry
-(compact outline buttons, segmented tabs, settings cards and 16px checkboxes), that
+(compact outline buttons, segmented tabs, settings cards and 16px checkboxes,
+including token-derived corner radii that follow DSH's corner-shape scale), that
 an idle footer renders no empty message row, that the confirmation prompt appears
 below the actions while the danger button turns solid, and that the danger button
 keeps the exact same rectangle across arm/cancel/re-arm at **1280, 800 and 520 px**

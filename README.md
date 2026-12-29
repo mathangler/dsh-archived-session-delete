@@ -17,13 +17,13 @@ session log.
 
 ## Requirements
 
-- DSH `0.4.0-rc.1` (older `0.3.x` / `0.2.x` runtimes keep their fallbacks)
+- DSH `0.4.1-alpha.1` (older runtimes keep their fallbacks)
 - Node.js `>=20`
 - The `web` profile (this plugin ships a browser half)
 - **Windows, macOS or Linux** — no PowerShell/`pwsh` and no POSIX shell is
   required (see [Platform support](#platform-support))
 
-Verified on DSH `0.4.0-rc.1`, pnpm `12.30.1`.
+Verified on DSH `0.4.1-alpha.1`, pnpm `12.30.1`.
 
 ## Install
 
@@ -195,8 +195,8 @@ and close buttons share one vertical centerline.
 | Category | Candidate rule | Notes |
 |---|---|---|
 | Orphan spill files | `session-<first 12 hex of sha256(session id)>/` under the **current live `spillStore` root only**, matching no existing session directory or live session and referenced by no surviving session log or readable live state | `dsh-spill-*` roots in the shared OS temp directory carry no home/process ownership marker, so unknown roots are left to DSH's own age sweep instead of risking another DSH home's live spill data; never removes the spill root itself; no age threshold; blocked while any agent is running; refused if any surviving log is unreadable/unparseable or the persistence backend is unsupported; references are re-checked at delete time |
-| Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts the in-memory record through `storageDomain` before removing files; deleted-session records are handled here too because the modern native delete only transacts history/indexes; surviving sessions are untouched |
-| Unreferenced attachments | Objects under `attachments/v1/` (`objects/`, `file-objects/`, `files/`) referenced by no surviving session log (or readable live session state) and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable, contains a newline-free line over 32M characters, or belongs to a non-JSONL persistence backend this scan cannot read; references and the 24-hour condition are re-checked at delete time |
+| Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts in-memory records through `storageDomain` before removing files: batches records in one `deleteMany` when the table supports it (falling back to per-record `delete` on failure/unavailability while preserving per-record failures); deleted-session records are handled here too because the modern native delete only transacts history/indexes; surviving sessions are untouched |
+| Unreferenced attachments | Objects under the active attachment store root (the live `LocalAttachmentStore.root`, or `attachments/v1/` for older/test contexts), in `objects/`, `file-objects/` or `files/`, referenced by no surviving session log (or readable live session state), by no referenced spill full-result file, and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable, contains a newline-free line over 32M characters, belongs to a non-JSONL persistence backend this scan cannot read, or if a referenced spill file is unreadable or a referenced spill directory contains a non-regular entry; references and the 24-hour condition are re-checked at delete time |
 | Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file; not blocked by the running-agent gate and judged only by the 24-hour mtime threshold |
 
 Scanning unreferenced attachments and orphan spill files decompresses and validates every uncached surviving
@@ -207,6 +207,16 @@ and unreadable/unparseable logs are never cached. A cold scan can still take sec
 large history; repeated scans are usually a few hundred milliseconds. The running-agent
 check and readable live-session state cover only the current DSH host process; do not run
 attachment or spill cleanup while several hosts share the same DSH home.
+
+`dsh-spill-policy` writes over-budget tool results into a full result file and records the readable attachment
+paths of omitted images there; the session log may retain only the spill path. Attachment reference scanning
+therefore also **read-only** inspects regular files in spill directories referenced by surviving sessions,
+collecting attachment refs from their contents (including bare 64-hex attachment digests without a `sha256:`
+prefix). Results are cached by `size/mtime/ctime/inode`. The inspected roots are the active `spillStore` root
+plus the current user's prior default `dsh-spill-*` roots under the OS temp directory; prior roots and their
+spill files are never deleted. If a referenced spill file is unreadable, or a referenced spill directory
+contains a symlink or other non-regular entry, attachment cleanup fails closed. An unreferenced spill
+directory does not protect the attachments mentioned inside it.
 
 **Not included:** the derived request-image cache `cache/attachments/request-images/`
 (recorded in [TODO.md](TODO.md) for later evaluation), `dsh-subprocess-*` logs,
