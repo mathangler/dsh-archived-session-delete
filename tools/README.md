@@ -93,11 +93,15 @@ preview and expanded details, tab-switch state preservation, the one-click
 **Scan all** and **Clean all eligible** toolbar (including auto-selection and
 confirmation), per-category disarming on a rescan while armed, confirmation, Delete, immediate capture
 of the result notice before slow rescans, deletion of fixtures, and preservation
-of fresh within-grace objects. It asserts the footer danger button keeps the
-exact same rectangle across arm/cancel/re-arm at **1280, 800 and 520 px** (so
-wrapping confirmation text cannot shift it), that the result sits after the
-footer, that the close target is at least 24×24 px, that hovering pauses the
-auto-dismiss timer and leaving lets it disappear. It checks that the Sessions
+of fresh within-grace objects. It asserts the computed official control geometry
+(compact outline buttons, segmented tabs, settings cards and 16px checkboxes), that
+an idle footer renders no empty message row, that the confirmation prompt appears
+below the actions while the danger button turns solid, and that the danger button
+keeps the exact same rectangle across arm/cancel/re-arm at **1280, 800 and 520 px**
+(so wrapping confirmation text cannot shift it). It also checks the result notice's
+centered official icon, its close button and at least 24×24 px target, that the
+result sits after the footer, and that hovering pauses the auto-dismiss timer while
+leaving lets it disappear. It checks that the Sessions
 view is hidden-but-mounted and untouched, and that Settings renders the same
 switch. It supports `zh` and `en` and cleans Chrome/profile/fixtures via
 exit/error handlers as well as its final cleanup.
@@ -157,7 +161,8 @@ and asserts that the scan lists only the two roots, that it reports the withheld
 related children, that the confirmation names the three-session count, and that
 confirming removes parent **and** all subagent/side children while leaving the
 control root alone. It also asserts that a successful row deletion does not
-move focus into the search box. Before deleting it completes a file-cleanup
+move focus into the search box, that the scan notice centers its official icon,
+text and close button, and that the armed row action turns solid. Before deleting it completes a file-cleanup
 preview, then verifies that the delete marks every old preview stale and
 disables its controls, and that **Scan all** restores fresh previews. Everything
 it plants is deleted in a `finally`.

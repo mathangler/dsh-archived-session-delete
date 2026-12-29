@@ -311,6 +311,50 @@ for (const category of ['spill', 'projcache', 'attachments', 'staging']) {
   seen[category] = state;
   check('scan of ' + category + ' lists its fixture', state.summary !== null && state.summary.includes(STRINGS.found1) && state.hasCheckbox === true && state.blocked === null, JSON.stringify(state));
 }
+const styles = JSON.parse(await evaluate(`(() => {
+  const button = document.querySelector('.asdel-clean-toolbar .asdel-btn');
+  const buttonStyle = getComputedStyle(button);
+  const buttonRect = button.getBoundingClientRect();
+  const tabs = document.querySelector('.asdel-page .asdel-tabs');
+  const tabsStyle = getComputedStyle(tabs);
+  const tab = document.querySelector('.asdel-page .asdel-tab');
+  const tabStyle = getComputedStyle(tab);
+  const card = document.querySelector('.asdel-clean-card');
+  const cardStyle = getComputedStyle(card);
+  const checkbox = document.querySelector('.asdel-clean-check input');
+  const checkboxStyle = getComputedStyle(checkbox);
+  const checkboxRect = checkbox.getBoundingClientRect();
+  const close = document.querySelector('.asdel-notice-close');
+  return JSON.stringify({
+    button: { height: buttonRect.height, radius: buttonStyle.borderRadius, fontSize: buttonStyle.fontSize, paddingLeft: buttonStyle.paddingLeft, boxShadow: buttonStyle.boxShadow },
+    tabs: { radius: tabsStyle.borderRadius, indicator: tabs.querySelector('.asdel-tabs-indicator') !== null },
+    tab: { fontSize: tabStyle.fontSize, lineHeight: tabStyle.lineHeight, fontWeight: tabStyle.fontWeight, height: tab.getBoundingClientRect().height },
+    card: { radius: cardStyle.borderRadius, borderStyle: cardStyle.borderTopStyle },
+    checkbox: { appearance: checkboxStyle.appearance, width: checkboxRect.width, height: checkboxRect.height, radius: checkboxStyle.borderRadius },
+  });
+})()`));
+check(
+  'buttons use the DSH compact outline geometry',
+  Math.abs(styles.button.height - 28) < 0.01 && styles.button.radius === '8px'
+    && styles.button.fontSize === '12px' && styles.button.paddingLeft === '10px'
+    && styles.button.boxShadow.includes('inset'),
+  JSON.stringify(styles.button),
+);
+check(
+  'the tabs use the DSH segmented-control geometry',
+  styles.tabs.radius === '12px' && styles.tabs.indicator === true
+    && styles.tab.fontSize === '13px' && styles.tab.lineHeight === '20px'
+    && styles.tab.fontWeight === '500' && Math.abs(styles.tab.height - 28) < 0.01,
+  JSON.stringify({ tabs: styles.tabs, tab: styles.tab }),
+);
+check(
+  'cards and checkboxes use the DSH settings surface and control tokens',
+  styles.card.radius === '20px' && styles.card.borderStyle === 'solid'
+    && styles.checkbox.appearance === 'none'
+    && Math.abs(styles.checkbox.width - 16) < 0.01 && Math.abs(styles.checkbox.height - 16) < 0.01
+    && styles.checkbox.radius === '4px',
+  JSON.stringify({ card: styles.card, checkbox: styles.checkbox }),
+);
 // Expand the spill details and assert the displayed name and metadata.
 await evaluate(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="spill"]'); card.querySelector('.asdel-link').click(); })()`);
 await settle(200);
@@ -363,7 +407,7 @@ async function primaryState() {
     const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger');
     if (!b) return JSON.stringify({ exists: false });
     const r = b.getBoundingClientRect();
-    return JSON.stringify({ exists: true, label: b.textContent.trim(), x: r.x, y: r.y, width: r.width, height: r.height, disabled: b.disabled });
+    return JSON.stringify({ exists: true, label: b.textContent.trim(), x: r.x, y: r.y, width: r.width, height: r.height, disabled: b.disabled, solid: b.classList.contains('asdel-btn-danger-solid'), background: getComputedStyle(b).backgroundColor });
   })()`));
 }
 function sameRect(a, b) {
@@ -383,12 +427,28 @@ const afterRescan = JSON.parse(await evaluate(`(() => {
   const cb = document.querySelector('.asdel-clean-card[data-clean-category="spill"] input[type="checkbox"]');
   return JSON.stringify({ label: b ? b.textContent.trim() : null, message: m ? m.textContent : null, checked: cb ? cb.checked : null });
 })()`));
-check('rescanning while armed disarms and clears that category', afterRescan.label === STRINGS.delete3 && afterRescan.checked === false && !afterRescan.message.includes(STRINGS.confirmNeedle), JSON.stringify(afterRescan));
+check('rescanning while armed disarms and clears that category', afterRescan.label === STRINGS.delete3 && afterRescan.checked === false && afterRescan.message === null, JSON.stringify(afterRescan));
 await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="spill"] input[type="checkbox"]').click()`);
 await settle(120);
 
 const beforeArm = await primaryState();
 check('the footer shows the selected-category count', beforeArm.exists && beforeArm.label === STRINGS.delete4, JSON.stringify(beforeArm));
+const idleFooter = JSON.parse(await evaluate(`(() => {
+  const footer = document.querySelector('.asdel-clean-footer');
+  const actions = document.querySelector('.asdel-clean-actions');
+  const f = footer.getBoundingClientRect();
+  const a = actions.getBoundingClientRect();
+  return JSON.stringify({
+    messageExists: document.querySelector('.asdel-clean-message') !== null,
+    spaceAboveActions: a.top - f.top,
+    solid: document.querySelector('.asdel-clean-footer .asdel-btn-danger').classList.contains('asdel-btn-danger-solid'),
+  });
+})()`));
+check(
+  'an idle cleanup footer has no empty message slot above the buttons',
+  idleFooter.messageExists === false && idleFooter.spaceAboveActions < 20 && idleFooter.solid === false,
+  JSON.stringify(idleFooter),
+);
 
 // Geometry must stay stable in both languages and at narrow Settings widths,
 // where the confirmation message wraps to a second line.
@@ -401,15 +461,33 @@ for (const width of [1280, 800, 520]) {
   const armedState = await primaryState();
   check('arming at ' + width + 'px does not move or resize the danger button', sameRect(idle, armedState), JSON.stringify({ width, idle, armedState }));
   if (width === 1280) {
+    const promptLayout = JSON.parse(await evaluate(`(() => {
+      const actions = document.querySelector('.asdel-clean-actions');
+      const prompt = document.querySelector('.asdel-clean-message');
+      const button = document.querySelector('.asdel-clean-footer .asdel-btn-danger');
+      return JSON.stringify({
+        afterActions: prompt !== null && (actions.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        belowActions: prompt !== null && prompt.getBoundingClientRect().top >= actions.getBoundingClientRect().bottom - 0.01,
+        solid: button.classList.contains('asdel-btn-danger-solid'),
+        background: getComputedStyle(button).backgroundColor,
+      });
+    })()`));
+    check(
+      'the confirmation prompt appears below the buttons and the danger action turns solid',
+      promptLayout.afterActions === true && promptLayout.belowActions === true
+        && promptLayout.solid === true && promptLayout.background !== idle.background,
+      JSON.stringify({ width, promptLayout, idleBackground: idle.background }),
+    );
     const confirmText = await evaluate(`document.querySelector('.asdel-clean-message').textContent`);
     check('the confirmation says the delete is permanent', confirmText.includes(STRINGS.confirmNeedle), confirmText);
     const cancelState = JSON.parse(await evaluate(`(() => { const b = document.querySelector('.asdel-clean-slot-cancel .asdel-btn'); return JSON.stringify({ exists: b !== null, label: b ? b.textContent.trim() : null }); })()`));
     check('the reserved cancel slot shows a Cancel button while armed', cancelState.exists === true && cancelState.label === STRINGS.cancel, JSON.stringify(cancelState));
   }
   await evaluate(`document.querySelector('.asdel-clean-slot-cancel .asdel-btn').click()`);
-  await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.delete4)}; })()`, 2000, 'cancel to disarm at ' + width);
+  await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.delete4)} && document.querySelector('.asdel-clean-message') === null; })()`, 2000, 'cancel to disarm at ' + width);
   const disarmedState = await primaryState();
   check('cancelling at ' + width + 'px keeps the danger button rectangle', sameRect(idle, disarmedState), JSON.stringify({ width, idle, disarmedState }));
+  check('cancelling at ' + width + 'px returns the danger action to outline', disarmedState.solid === false, JSON.stringify(disarmedState));
 }
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, session);
 await settle(180);
@@ -429,11 +507,47 @@ const result = JSON.parse(await evaluate(`(() => {
 })()`));
 check('the result summary reports four deleted items', result.text !== null && result.text.includes(STRINGS.result4) && result.ok === true, JSON.stringify(result));
 check('the result notice sits after the footer so its appearance cannot push the buttons', result.afterFooter === true, JSON.stringify(result));
+const resultLayout = JSON.parse(await evaluate(`(() => {
+  const box = document.querySelector('.asdel-clean-result');
+  if (!box) return JSON.stringify({ exists: false });
+  const icon = box.querySelector('.asdel-clean-result-head .asdel-notice-icon');
+  const text = box.querySelector('.asdel-clean-result-text');
+  const close = box.querySelector('.asdel-notice-close');
+  const center = (el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+  const use = icon ? icon.querySelector('use') : null;
+  return JSON.stringify({
+    exists: true,
+    boxMid: center(box),
+    iconMid: icon ? center(icon) : null,
+    textMid: text ? center(text) : null,
+    closeMid: close ? center(close) : null,
+    iconHref: use ? use.getAttribute('href') : null,
+    closeText: close ? close.textContent.trim() : null,
+    closeHref: close && close.querySelector('use') ? close.querySelector('use').getAttribute('href') : null,
+  });
+})()`));
+check(
+  'the cleanup result centers its official icon, text and close button',
+  resultLayout.exists === true
+    && Math.abs(resultLayout.iconMid - resultLayout.boxMid) <= 0.75
+    && Math.abs(resultLayout.textMid - resultLayout.boxMid) <= 0.75
+    && Math.abs(resultLayout.closeMid - resultLayout.boxMid) <= 0.75
+    && resultLayout.iconHref === '#dsw-icon-check-circle-outline-regular'
+    && resultLayout.closeText === ''
+    && resultLayout.closeHref === '#dsw-icon-close-outline-regular',
+  JSON.stringify(resultLayout),
+);
 const closeControl = JSON.parse(await evaluate(`(() => {
   const close = document.querySelector('.asdel-clean-result .asdel-notice-close');
-  return JSON.stringify({ exists: close !== null, label: close ? close.getAttribute('aria-label') : null, text: close ? close.textContent.trim() : null });
+  const use = close ? close.querySelector('use') : null;
+  return JSON.stringify({ exists: close !== null, label: close ? close.getAttribute('aria-label') : null, text: close ? close.textContent.trim() : null, iconHref: use ? use.getAttribute('href') : null });
 })()`));
-check('the cleanup result has a 24px close button', closeControl.exists === true && closeControl.label === STRINGS.closeLabel && closeControl.text === '×', JSON.stringify(closeControl));
+check(
+  'the cleanup result has a 24px close button with the official icon',
+  closeControl.exists === true && closeControl.label === STRINGS.closeLabel
+    && closeControl.text === '' && closeControl.iconHref === '#dsw-icon-close-outline-regular',
+  JSON.stringify(closeControl),
+);
 const closeBox = JSON.parse(await evaluate(`(() => { const r = document.querySelector('.asdel-clean-result .asdel-notice-close').getBoundingClientRect(); return JSON.stringify({ w: r.width, h: r.height }); })()`));
 check('the close target is at least 24x24 px', closeBox.w >= 24 && closeBox.h >= 24, JSON.stringify(closeBox));
 await evaluate(`document.querySelector('.asdel-clean-result .asdel-notice-close').click()`);

@@ -281,6 +281,36 @@ try {
     /忽略|ignored/i.test(String(scanNotice)) && Number.isFinite(withheldReported) && withheldReported >= 3,
     JSON.stringify({ notice: scanNotice, withheldReported }),
   );
+  const noticeLayout = JSON.parse(await evaluate(`(() => {
+    const box = document.querySelector('.asdel-notice');
+    if (!box) return JSON.stringify({ exists: false });
+    const icon = box.querySelector('.asdel-notice-icon');
+    const text = box.querySelector('.asdel-notice-text');
+    const close = box.querySelector('.asdel-notice-close');
+    const center = (el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+    const use = icon ? icon.querySelector('use') : null;
+    return JSON.stringify({
+      exists: true,
+      boxMid: center(box),
+      iconMid: icon ? center(icon) : null,
+      textMid: text ? center(text) : null,
+      closeMid: close ? center(close) : null,
+      iconHref: use ? use.getAttribute('href') : null,
+      closeText: close ? close.textContent.trim() : null,
+      closeHref: close && close.querySelector('use') ? close.querySelector('use').getAttribute('href') : null,
+    });
+  })()`));
+  check(
+    'the scan notice centers its official icon, text and close button',
+    noticeLayout.exists === true
+      && Math.abs(noticeLayout.iconMid - noticeLayout.boxMid) <= 0.75
+      && Math.abs(noticeLayout.textMid - noticeLayout.boxMid) <= 0.75
+      && Math.abs(noticeLayout.closeMid - noticeLayout.boxMid) <= 0.75
+      && noticeLayout.iconHref === '#dsw-icon-check-circle-outline-regular'
+      && noticeLayout.closeText === ''
+      && noticeLayout.closeHref === '#dsw-icon-close-outline-regular',
+    JSON.stringify(noticeLayout),
+  );
 
   // Prepare a file-cleanup preview before deleting the session; the delete
   // should bump the cleanup revision and mark that preview stale.
@@ -334,6 +364,19 @@ try {
   const armed = await extract(`JSON.stringify(window.__asdel.rows())`);
   const armedRow = armed.find((r) => r.title === '确认删除？');
   check('the row enters its confirmation state', armedRow !== undefined, JSON.stringify(armed.map((r) => r.title)));
+  const armedButton = JSON.parse(await evaluate(`(() => {
+    const row = document.querySelector('.asdel-row-armed .asdel-btn-danger');
+    return JSON.stringify({
+      exists: row !== null,
+      solid: row ? row.classList.contains('asdel-btn-danger-solid') : false,
+      background: row ? getComputedStyle(row).backgroundColor : null,
+    });
+  })()`));
+  check(
+    'the row danger action turns solid in confirmation',
+    armedButton.exists === true && armedButton.solid === true && armedButton.background !== 'rgba(0, 0, 0, 0)',
+    JSON.stringify(armedButton),
+  );
   check(
     'the confirmation says how many children go with it',
     armedRow !== undefined && /3/.test(armedRow.meta) && /关联会话|related sessions|子会话|subagent/i.test(armedRow.meta),

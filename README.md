@@ -175,14 +175,22 @@ session or finishes a cleanup, older previews in the other views are marked
 data is disabled. Nothing rescans automatically, so a real-time delete never triggers an
 expensive log scan; press **Scan all** to restore fresh previews.
 
-The footer uses a fixed layout: the confirmation message occupies a permanently
-reserved line above fixed-width danger and cancel slots, so the button's position
-and size do not change from **Delete selected** to **Delete selected** confirmation
-or after cancelling and re-arming. The result notice is rendered after the footer
-and sticks to the bottom, so its appearance never pushes cards or buttons.
+The footer gives the danger and cancel actions fixed-width slots. The confirmation or
+working message appears below the buttons only while armed or busy; idle reserves no
+empty line. The button's position and size therefore do not change from **Delete selected**
+to its confirmation or after cancelling and re-arming. The result notice is rendered
+after the footer and sticks to the bottom, so its appearance never pushes cards or buttons.
 A successful cleanup result dismisses itself after about three seconds and always
 offers a close button; failure or partial-failure notices persist until dismissed
 or superseded, matching the Sessions cleanup notice behaviour.
+
+Controls follow DSH's official visual system: compact outlined buttons (28px high,
+8px radius, inset hairline and 2px focus ring), the official segmented control,
+16px checkboxes, product-sprite icons and a `FailureNotice`-style notice surface.
+Cards use the official `settings-card` fill, stroke and 20px radius. Every color comes
+from theme tokens, so dark mode follows automatically. Ordinary danger entry points
+use a red outline; the final confirmation button turns solid red. Notice icons, text
+and close buttons share one vertical centerline.
 
 | Category | Candidate rule | Notes |
 |---|---|---|
