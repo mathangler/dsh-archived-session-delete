@@ -65,8 +65,10 @@ delete carry a monotonically increasing revision, and that session deletion also
 advances it. It asserts that no PowerShell transport has crept
 back into the module.
 Recent additions cover structured host failure codes (including filesystem
-codes), bounded reference caches (LRU touch/eviction/prune) and cancellable
-read-only scans (with `cleanupDelete` still completing).
+codes), bounded reference caches (LRU touch/eviction/prune), cancellable
+read-only scans (with `cleanupDelete` still completing) and stale-writer
+recovery on both native deletion paths (including a foreign lock staying
+refused and a running session never losing its writer).
 
 ```bash
 node tools/host-core-check.mjs

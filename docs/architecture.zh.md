@@ -80,10 +80,14 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   成员广播一次 `api-session/removed` 并立即返回，不等待投影缓存驱逐、残留清扫或 spill 清理。
   插件监听 `workspace/session-deleted`，因此其它调用方发起的删除和部分失败中已消失的成员
   也会更新列表，但监听器只广播移除通知，不触碰缓存或文件。若 live 根
-  会话的写句柄阻塞注册表，插件会请出该内存条目并短暂重试；遇到
+  会话的写句柄阻塞注册表，插件会请出该内存条目并短暂重试；若写句柄在 live 记录消失后仍
+  被占用，或 detach 后关闭未完成，则通过 JSONL 后端的 `tracker.writers` 关闭本进程的
+  空闲句柄再重试。其他进程持有的写锁在本进程没有句柄记录，保持拒绝；运行中的会话也绝不
+  会被触碰。客户端在 `delete-failed` 的本地化摘要下显示宿主原始错误。遇到
   `WorkspaceUnknownSessionError` 时保留原有的幂等清理陈旧索引行为。在 alpha.1 或更早、
   没有 `deleteSession` 的运行时，回退到逐目标的 `SessionPersistence.reserveDeletion`
-  路径（跨进程锁、原生残留处理、live 写句柄释放后重试，仍负责缓存驱逐与残留清扫）；
+  路径（跨进程锁、原生残留处理、同样的 live 写句柄释放与残留 writer 兜底，仍负责缓存
+  驱逐与残留清扫）；
   再早的运行时回退到直接文件删除路径。原生 `~deleting-*` 残留目录会被严格清理跳过，
   留给后端下次列举时清扫。
 - **传输。** 通过 `connection.rpc.handle` 注册单个 RPC 通道（`/archived-session-delete`），

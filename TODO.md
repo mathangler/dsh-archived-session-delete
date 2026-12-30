@@ -1,10 +1,14 @@
 # TODO
 
-## 后续候选（0.8.6 及以后）
+## 后续候选（0.8.7 及以后）
 
 - **GitHub Actions CI**：工作流已备好（Node 24，ubuntu + windows），但 0.8.4 的发布 token 缺少
   `workflow` 权限；执行 `gh auth refresh -h github.com -s workflow` 后提交
   `.github/workflows/check.yml`。
+- **DSH 宿主写句柄残留（上游根因）**：0.8.6 已在插件侧兜底关闭本进程的空闲残留 writer，并在
+  `delete-failed` 提示中显示宿主原始错误；但宿主仍可能在某些生命周期转换（如
+  `session/create` 后附加工作区失败）留下与 live 记录脱节的写句柄。若能稳定复现具体触发路径，
+  应整理步骤反馈给 DSH 上游。
 - **live 会话事件图**：增量扫描或基于可靠 revision 的缓存；被引用 spill 文件也可复用
   worker 池并行读取。
 - **客户端大列表**：隐藏标签页避免重渲染、行级 memo、收窄 session store 订阅（先观察

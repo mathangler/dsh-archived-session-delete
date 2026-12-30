@@ -2013,6 +2013,219 @@ try {
     rmSync(wsLiveHome, { recursive: true, force: true });
   }
 
+  // A write handle that outlived its live entry: close this process's stale
+  // writer, then let native deleteSession take the lock and finish.
+  const wsStaleHome = mkdtempSync(join(tmpdir(), 'asdel-ws-stale-'));
+  try {
+    const WS_STALE = 'session-98000000-0000-4000-8000-000000000008';
+    const dir = nativePlant(wsStaleHome, WS_STALE);
+    const writers = new Map();
+    const writerCalls = [];
+    writers.set(WS_STALE, {
+      async close() {
+        writerCalls.push('close');
+        writers.delete(WS_STALE);
+      },
+    });
+    const deleteCalls = [];
+    const persistence = {
+      tracker: { writers },
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: WS_STALE } }]; },
+      async reserveDeletion() { throw new Error('deleteSession must own reservations'); },
+    };
+    const reg = {
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      list() { return []; },
+      resolveBySession() { return undefined; },
+      async deleteSession(id) {
+        deleteCalls.push(writers.has(id) ? 'owned' : 'ok');
+        if (writers.has(id)) throw alreadyOwned(id);
+        rmSync(dir, { recursive: true, force: true });
+        return [id];
+      },
+      async unarchiveSession() {},
+      async unpinSession() {},
+    };
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          if (name === 'sessions') return fakeSessionStore([]);
+          return undefined;
+        },
+      },
+      { dshHome: wsStaleHome },
+    );
+    const result = await handlers.delete({ sessionId: WS_STALE });
+    check(
+      'a stale in-process writer with no live entry is closed and deleteSession is retried',
+      result.ok === true && deleteCalls.length >= 2 && deleteCalls[0] === 'owned'
+        && writerCalls.length === 1 && !writers.has(WS_STALE) && !existsSync(dir)
+        && result.steps.some((s) => String(s).includes('closed a stale persistence writer')),
+      JSON.stringify({ result, deleteCalls, writerCalls }),
+    );
+  } finally {
+    rmSync(wsStaleHome, { recursive: true, force: true });
+  }
+
+  // A foreign lock has no entry in this process's writer table: never force it.
+  const wsForeignHome = mkdtempSync(join(tmpdir(), 'asdel-ws-foreign-'));
+  try {
+    const WS_FOREIGN = 'session-98000000-0000-4000-8000-000000000009';
+    nativePlant(wsForeignHome, WS_FOREIGN);
+    const writers = new Map();
+    const persistence = {
+      tracker: { writers },
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: WS_FOREIGN } }]; },
+      async reserveDeletion() { throw new Error('deleteSession must own reservations'); },
+    };
+    const reg = {
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      list() { return []; },
+      resolveBySession() { return undefined; },
+      async deleteSession(id) { throw alreadyOwned(id); },
+      async unarchiveSession() {},
+      async unpinSession() {},
+    };
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          if (name === 'sessions') return fakeSessionStore([]);
+          return undefined;
+        },
+      },
+      { dshHome: wsForeignHome },
+    );
+    const started = Date.now();
+    const result = await handlers.delete({ sessionId: WS_FOREIGN });
+    check(
+      'a write lock without an in-process writer is still refused without a force-release or retry delay',
+      result.ok === false && /already owned|write handle/i.test(String(result.error))
+        && Date.now() - started < 1500 && writers.size === 0,
+      JSON.stringify({ result, elapsedMs: Date.now() - started }),
+    );
+  } finally {
+    rmSync(wsForeignHome, { recursive: true, force: true });
+  }
+
+  // Running sessions stay protected even when a stale writer is present.
+  const wsRunningStaleHome = mkdtempSync(join(tmpdir(), 'asdel-ws-running-stale-'));
+  try {
+    const WS_RUNNING_STALE = 'session-98000000-0000-4000-8000-00000000000a';
+    nativePlant(wsRunningStaleHome, WS_RUNNING_STALE);
+    const writers = new Map();
+    const writerCalls = [];
+    writers.set(WS_RUNNING_STALE, {
+      async close() { writerCalls.push('close'); writers.delete(WS_RUNNING_STALE); },
+    });
+    const persistence = {
+      tracker: { writers },
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: WS_RUNNING_STALE } }]; },
+      async reserveDeletion() { throw alreadyOwned(WS_RUNNING_STALE); },
+    };
+    const reg = {
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      list() { return []; },
+      resolveBySession() { return undefined; },
+      async deleteSession(id) { throw alreadyOwned(id); },
+      async unarchiveSession() {},
+      async unpinSession() {},
+    };
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          if (name === 'sessions') return fakeSessionStore([]);
+          if (name === 'agents') return { get: (id) => (id === WS_RUNNING_STALE ? { id, status: 'running' } : undefined) };
+          return undefined;
+        },
+      },
+      { dshHome: wsRunningStaleHome },
+    );
+    const result = await handlers.delete({ sessionId: WS_RUNNING_STALE });
+    check(
+      'a running session never has its persisted writer force-closed',
+      result.ok === false && result.code === 'session-running' && writerCalls.length === 0
+        && writers.has(WS_RUNNING_STALE),
+      JSON.stringify({ result, writerCalls }),
+    );
+  } finally {
+    rmSync(wsRunningStaleHome, { recursive: true, force: true });
+  }
+
+  // The reserveDeletion fallback (registry does not know the id) gets the same
+  // stale-writer release through acquireNativeReservation.
+  const staleReserveHome = mkdtempSync(join(tmpdir(), 'asdel-stale-reserve-'));
+  try {
+    const STALE_RESERVE = 'session-98000000-0000-4000-8000-00000000000b';
+    const dir = nativePlant(staleReserveHome, STALE_RESERVE);
+    const writers = new Map();
+    const writerCalls = [];
+    writers.set(STALE_RESERVE, {
+      async close() {
+        writerCalls.push('close');
+        writers.delete(STALE_RESERVE);
+      },
+    });
+    let reserveCalls = 0;
+    const persistence = {
+      tracker: { writers },
+      async capabilities() { return { delete: true }; },
+      async list() { return [{ header: { id: STALE_RESERVE } }]; },
+      async reserveDeletion(id) {
+        reserveCalls += 1;
+        if (writers.has(id)) throw alreadyOwned(id);
+        return {
+          async delete() { rmSync(dir, { recursive: true, force: true }); },
+          async release() {},
+        };
+      },
+    };
+    const reg = {
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      list() { return []; },
+      resolveBySession() { return undefined; },
+      async deleteSession() {
+        const error = new Error("cannot delete session '" + STALE_RESERVE + "': live sessions and session persistence hold no such session");
+        error.name = 'WorkspaceUnknownSessionError';
+        throw error;
+      },
+      async unarchiveSession() {},
+      async unpinSession() {},
+    };
+    const handlers = createHandlers(
+      {
+        get: (name) => {
+          if (name === 'sessionPersistence') return persistence;
+          if (name === 'workspaceRegistry') return reg;
+          if (name === 'sessions') return fakeSessionStore([]);
+          return undefined;
+        },
+      },
+      { dshHome: staleReserveHome },
+    );
+    const result = await handlers.delete({ sessionId: STALE_RESERVE });
+    check(
+      'the reserveDeletion fallback also closes a stale writer and completes',
+      result.ok === true && writerCalls.length === 1 && reserveCalls >= 2 && !existsSync(dir)
+        && result.steps.some((s) => String(s).includes('closed a stale persistence writer')),
+      JSON.stringify({ result, writerCalls, reserveCalls }),
+    );
+  } finally {
+    rmSync(staleReserveHome, { recursive: true, force: true });
+  }
+
   // Native transaction failure leaves files/indexes/cache intact for retry.
   const wsFailHome = mkdtempSync(join(tmpdir(), 'asdel-ws-fail-'));
   try {

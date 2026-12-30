@@ -109,11 +109,16 @@ waits for `connection`.
   for externally initiated deletes and partial successes, but it only announces
   removal and never touches caches or files. If a
   live root writer blocks the registry, the plugin detaches the live store entry
-  and briefly retries; `WorkspaceUnknownSessionError` keeps the old idempotent
+  and briefly retries; when the writer outlived its live entry (or a detach did
+  not finish closing it), the plugin closes this process's idle handle through
+  the JSONL backend's `tracker.writers` and retries. A lock held by another
+  process has no in-process entry and stays refused, and a running session is
+  never touched. The client shows the raw host error below a `delete-failed`
+  summary. `WorkspaceUnknownSessionError` keeps the old idempotent
   stale-index cleanup. On alpha.1 or older runtimes without `deleteSession`, the
   plugin falls back to its per-target `SessionPersistence.reserveDeletion`
-  path (cross-process lock, native residue handling, live-writer detach/retry;
-  it still evicts cache and sweeps residue),
+  path (cross-process lock, native residue handling, the same live-writer
+  detach and stale-writer release, and cache eviction/residue sweeping),
   and older still without that API keep the direct-filesystem path. Native
   `~deleting-*` residue directories are skipped by strict cleanup and left for
   the backend's next listing.

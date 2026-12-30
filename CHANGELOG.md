@@ -3,6 +3,33 @@
 All notable changes to this project are documented here. Versions are tagged in
 Git; the README covers current behavior in detail.
 
+## 0.8.6
+
+### Behavior and robustness
+
+- Session deletion now recovers when a persistence write handle outlives its
+  live store entry — for example a session created but never attached to a
+  workspace, or a detach whose disposal did not finish closing its writer.
+  When `workspaceRegistry.deleteSession` or `SessionPersistence.reserveDeletion`
+  refuses with an active-write-handle error, the plugin keeps the existing live
+  detach and then closes this process's idle writer through its own `close()`
+  path before retrying the native delete. Only in-process handles are touched:
+  a lock held by another process, a running session and a backend without a
+  writer table still refuse deletion, and the fallback is guarded by feature
+  detection.
+- `delete-failed` notices now show the host's raw error as a secondary line,
+  and cleanup failure rows include it too. Previously every `delete failed: …`
+  reason collapsed to the same localized sentence, hiding whether a writer was
+  busy, a transaction failed or a log was unreadable.
+- The delete response's step log records when a stale persistence writer was
+  closed.
+
+### Engineering
+
+- Host-core coverage for stale-writer recovery on both native deletion paths,
+  foreign write locks staying refused and running sessions never having their
+  writer force-closed.
+
 ## 0.8.5
 
 ### Behavior and UX

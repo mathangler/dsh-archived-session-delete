@@ -283,6 +283,17 @@ as failed items without blocking other candidates.
   and spill residue are no longer handled synchronously; unified file cleanup
   handles them. Legacy fallbacks still best-effort clean cache, residue and indexes
   during deletion.
+- **A stale in-process writer is closed through the backend's own path.** If a
+  persistence write handle outlived its live session entry (for example after
+  a failed creation or an incomplete detach), the native delete refuses with
+  "already owned by an active write handle". The plugin then closes that
+  process's idle writer through `sessionPersistence.tracker.writers` and
+  retries, so the session stays deletable without a Host restart. This is an
+  internal seam like `SessionStore.store`: every access is guarded, a backend
+  without that table degrades to the previous refusal, a lock held by
+  **another process** is never broken, and a running session is never touched.
+  When deletion still fails, the `delete-failed` notice shows the host's raw
+  error on a second line instead of only the localized summary.
 
 ## Development
 
