@@ -221,7 +221,7 @@ try {
   })()`, 2000, 'armed row');
   await evaluate(`(() => {
     const section = [...document.querySelectorAll('.asdel-section')].find((node) => node.offsetParent !== null);
-    const button = section && [...section.querySelectorAll('.asdel-row-armed button')].find((node) => /^(确认删除|Confirm delete)$/.test(node.textContent.trim()));
+    const button = section && [...section.querySelectorAll('.asdel-row-armed button')].find((node) => /^(确认删除|Confirm delete|Delete)$/.test(node.textContent.trim()));
     if (!button) return 'not-found';
     button.focus();
     button.click();
@@ -248,6 +248,33 @@ try {
     'auto-dismissing a notice does not jump the list back to the top',
     afterAutoDismiss.scrollTop !== null && afterAutoDismiss.scrollTop >= 100,
     JSON.stringify({ scrollTop: afterAutoDismiss.scrollTop }),
+  );
+
+  // 4. Escape cancels an armed row without deleting it.
+  const rowsBeforeEscape = afterAutoDismiss.rows;
+  check('a row can be armed for the Escape check', (await evaluate(`(() => {
+    const section = [...document.querySelectorAll('.asdel-section')].find((node) => node.offsetParent !== null);
+    const row = section && section.querySelector('.asdel-row');
+    const button = row && [...row.querySelectorAll('button')].find((node) => /^(删除|Delete)$/.test(node.textContent.trim()));
+    if (!button) return 'not-found';
+    button.click();
+    return 'clicked';
+  })()`)) === 'clicked');
+  await waitFor(`(() => {
+    const section = [...document.querySelectorAll('.asdel-section')].find((node) => node.offsetParent !== null);
+    return !!section && !!section.querySelector('.asdel-row-armed');
+  })()`, 2000, 'armed row for Escape');
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+  await waitFor(`(() => {
+    const section = [...document.querySelectorAll('.asdel-section')].find((node) => node.offsetParent !== null);
+    return !!section && !section.querySelector('.asdel-row-armed');
+  })()`, 2000, 'Escape to cancel armed row');
+  const afterEscape = await pageState();
+  check(
+    'Escape cancels an armed row without deleting it',
+    afterEscape.rows === rowsBeforeEscape && afterEscape.notice === null,
+    JSON.stringify({ before: rowsBeforeEscape, after: afterEscape.rows, notice: afterEscape.notice }),
   );
 
   console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));

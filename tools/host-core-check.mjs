@@ -35,7 +35,7 @@ import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { createHandlers } from '../lib/host-core.js';
-import { scanLogFile, scanLogFiles } from '../lib/log-scan.js';
+import { scanLogFile, scanLogFiles, shouldUseWorkers, WORKER_MIN_TOTAL_BYTES } from '../lib/log-scan.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, '..', 'lib', 'host-core.js'), 'utf8');
@@ -279,6 +279,11 @@ try {
   check('finds the untracked session', found.orphans.some((o) => o.id === ORPHAN), JSON.stringify(found.orphans));
   const orphan = found.orphans.find((o) => o.id === ORPHAN);
   check('sizes the tree recursively', orphan !== undefined && orphan.bytes === plantedBytes(ORPHAN, 33), 'bytes=' + (orphan && orphan.bytes));
+  check(
+    'reports the newest file mtime for an orphan',
+    orphan !== undefined && typeof orphan.mtimeMs === 'number' && orphan.mtimeMs > 0,
+    'mtimeMs=' + (orphan && orphan.mtimeMs),
+  );
   check('reads lineage from the session logs', found.lineage === 'disk', 'lineage=' + found.lineage);
 
   // --- subagent lineage: a live session's children are never offered --------
@@ -1177,6 +1182,24 @@ try {
       poolThrew = true;
     }
     check('the worker-pool path rejects a missing compressed log without crashing', poolThrew === true);
+    check(
+      'small scans stay on the main thread',
+      shouldUseWorkers([{ size: 128 * 1024 }, { size: 128 * 1024 }], 8) === false,
+    );
+    check(
+      'large scans use the worker pool',
+      WORKER_MIN_TOTAL_BYTES === 4 * 1024 * 1024
+        && shouldUseWorkers([{ size: 2 * 1024 * 1024 }, { size: 2 * 1024 * 1024 }], 8) === true,
+    );
+    check('a single task never starts workers', shouldUseWorkers([{ size: 8 * 1024 * 1024 }], 8) === false);
+    const previousSingle = process.env.DSH_ASDEL_SINGLE_THREAD;
+    process.env.DSH_ASDEL_SINGLE_THREAD = '1';
+    check(
+      'the single-thread override disables workers',
+      shouldUseWorkers([{ size: 8 * 1024 * 1024 }, { size: 8 * 1024 * 1024 }], 8) === false,
+    );
+    if (previousSingle === undefined) delete process.env.DSH_ASDEL_SINGLE_THREAD;
+    else process.env.DSH_ASDEL_SINGLE_THREAD = previousSingle;
     const longLog = join(streamTmp, 'long.jsonl');
     writeFileSync(longLog, 'x'.repeat(32 * 1024 * 1024 + 32));
     let longThrew = false;

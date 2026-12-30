@@ -80,6 +80,10 @@ in-row confirmation first: the confirm and cancel buttons occupy the same two
 fixed-width slots as the buttons they replace, so the pointer target does not
 move between the two clicks. The row leaves only once the host confirms, and a
 failure leaves it exactly where it is, back at its idle buttons.
+Unarchive ignores repeat clicks while its request is in flight. Pressing **Escape**
+cancels an armed session-row or file-cleanup confirmation without deleting
+anything; typing targets keep their native Escape behavior (such as clearing the
+search box).
 
 Results are reported in a **notice area pinned to the bottom of the panel**, one
 message at a time: success and scan outcomes dismiss themselves after three
@@ -93,6 +97,13 @@ search box and never scrolls the list back to the top.
 Below the list, **Orphan sessions** is separated by a divider and offers a
 **Scan** button. The scan walks every session directory, so it runs on demand
 rather than automatically, and reports its outcome in the same notice area.
+
+The archived list, the orphan list and the cleanup detail list are paginated at
+**100 entries**: a "Show more" button at the end names how many remain. Search
+filters the full source before pagination, changing the query or rescanning
+starts a list at its first page again, and pagination only limits the rendered
+DOM — counts, byte totals and what a delete covers always use the full set.
+Orphan rows and cleanup details show a relative last-modified time.
 
 ### What a delete removes
 
@@ -202,8 +213,9 @@ and close buttons share one vertical centerline.
 | Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file; not blocked by the running-agent gate and judged only by the 24-hour mtime threshold |
 
 Scanning unreferenced attachments and orphan spill files decompresses and validates every uncached surviving
-session log. It uses a bounded worker pool (up to 8 workers, largest logs first, with an
-in-process sequential fallback when threads are unavailable); unchanged logs are cached
+session log. It uses a bounded worker pool only when the total log input reaches about 4 MiB
+(up to 8 workers, largest logs first; smaller scans stay on the main thread to avoid thread
+startup overhead, with an in-process sequential fallback when threads are unavailable); unchanged logs are cached
 in the host process by `size/mtime/ctime/inode`, while new or modified logs are rescanned
 and unreadable/unparseable logs are never cached. A cold scan can still take seconds on a
 large history; repeated scans are usually a few hundred milliseconds. The running-agent

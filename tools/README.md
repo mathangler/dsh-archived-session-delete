@@ -104,7 +104,9 @@ including token-derived corner radii that follow DSH's corner-shape scale), that
 an idle footer renders no empty message row, that the confirmation prompt appears
 below the actions while the danger button turns solid, and that the danger button
 keeps the exact same rectangle across arm/cancel/re-arm at **1280, 800 and 520 px**
-(so wrapping confirmation text cannot shift it). It also checks the result notice's
+(so wrapping confirmation text cannot shift it), that Escape cancels the
+confirmation without clearing the selection, and that the expanded spill details
+show the fixture's relative last-modified time. It also checks the result notice's
 centered official icon, its close button and at least 24×24 px target, that the
 result sits after the footer, and that hovering pauses the auto-dismiss timer while
 leaving lets it disappear. It checks that the Sessions
@@ -128,7 +130,8 @@ is `en` and pass `en`.
 Plants many compressed orphan sessions in a throwaway DSH home and opens the
 sidebar page. It scrolls the list far down, then asserts that closing a notice
 (manually and by auto-dismiss) and deleting a row do not focus the search input
-and do not jump the page back to the top. It
+and do not jump the page back to the top. It also arms a row and presses Escape
+to prove the confirmation is cancelled without deleting the row. It
 removes only its own fixture session directories in a `finally`.
 
 ```bash
@@ -136,6 +139,25 @@ node tools/scroll-focus-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrom
 ```
 
 It writes fixtures into the given DSH home, so use a throwaway home and profile.
+
+## `pagination-check.mjs` — real browser, more than one page
+
+Plants 130 compressed orphan sessions and 130 old attachment staging files in a
+throwaway DSH home, then drives the sidebar page. It asserts that the orphan
+list renders the first 100 rows with a "show more" button naming the remaining
+30, that show more reveals the rest and then hides itself, that searching finds
+a row beyond the first page and clearing the search resets pagination, and that
+the staging detail list is paginated the same way, shows a relative
+last-modified time, and returns to its first page after a rescan. Over the
+leading session-id prefix use `91000000` so it cannot collide with fixtures from
+other checks.
+
+```bash
+node tools/pagination-check.mjs "http://127.0.0.1:3400/?token=<TOKEN>" "<chrome.exe>" "<dshHome>" [zh|en]
+```
+
+It writes fixtures into the given DSH home and removes only its own fixtures;
+still use a throwaway home and profile.
 
 ## `orphan-path-check.mjs` — real browser, needs a running Harness
 

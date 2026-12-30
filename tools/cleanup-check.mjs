@@ -42,6 +42,7 @@ const STRINGS = {
     found1: '发现 1 项',
     nothing: '没有发现可清理项',
     oneFile: '1 个文件',
+    threeDays: '3天',
     delete4: '删除所选（4 类）',
     delete3: '删除所选（3 类）',
     delete1: '删除所选（1 类）',
@@ -61,6 +62,7 @@ const STRINGS = {
     found1: '1 item(s)',
     nothing: 'Nothing to clean',
     oneFile: '1 file(s)',
+    threeDays: '3d',
     delete4: 'Delete selected (4)',
     delete3: 'Delete selected (3)',
     delete1: 'Delete selected (1)',
@@ -378,7 +380,13 @@ const details = JSON.parse(await evaluate(`(() => {
   const item = card.querySelector('.asdel-clean-item');
   return JSON.stringify({ name: item ? item.querySelector('.asdel-clean-item-name').textContent : null, meta: item ? item.querySelector('.asdel-clean-item-meta').textContent : null });
 })()`));
-check('expanded details show the spill directory and its files', details.name === 'session-' + spillHash && String(details.meta || '').includes(STRINGS.oneFile), JSON.stringify(details));
+check(
+  'expanded details show the spill directory, its files and its last-modified time',
+  details.name === 'session-' + spillHash
+    && String(details.meta || '').includes(STRINGS.oneFile)
+    && String(details.meta || '').includes(STRINGS.threeDays),
+  JSON.stringify(details),
+);
 if (shotPath) {
   const shot = await send('Page.captureScreenshot', { format: 'png' }, session);
   if (shot && shot.data) {
@@ -434,6 +442,19 @@ function sameRect(a, b) {
 // stale selection instead of leaving an enabled confirm with nothing selected.
 await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
 await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.confirmYes)}; })()`, 2000, 'armed before rescan');
+// Escape cancels the confirmation without clearing the selection.
+await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+await waitFor(`(() => {
+  const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger');
+  return b && b.textContent.trim() === ${JSON.stringify(STRINGS.delete4)}
+    && document.querySelector('.asdel-clean-message') === null
+    && document.querySelector('.asdel-clean-slot-cancel .asdel-btn') === null;
+})()`, 2000, 'Escape to disarm');
+const afterEscape = JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('.asdel-clean-card input[type="checkbox"]')].map((c) => c.checked))`));
+check('Escape cancels the cleanup confirmation and keeps the selection', afterEscape.length === 4 && afterEscape.every(Boolean), JSON.stringify(afterEscape));
+await evaluate(`document.querySelector('.asdel-clean-footer .asdel-btn-danger').click()`);
+await waitFor(`(() => { const b = document.querySelector('.asdel-clean-footer .asdel-btn-danger'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.confirmYes)}; })()`, 2000, 're-armed before rescan');
 await evaluate(`document.querySelector('.asdel-clean-card[data-clean-category="spill"] .asdel-clean-scan').click()`);
 await waitFor(`(() => { const card = document.querySelector('.asdel-clean-card[data-clean-category="spill"]'); const b = card && card.querySelector('.asdel-clean-scan'); return b && b.textContent.trim() === ${JSON.stringify(STRINGS.rescan)}; })()`, 15000, 'spill rescan while armed');
 const afterRescan = JSON.parse(await evaluate(`(() => {
@@ -627,22 +648,32 @@ const back = JSON.parse(await evaluate(`(() => {
 check('switching back restores the untouched Sessions view and hides file cleanup', back.section === true && back.search === true && back.sessionsHidden === false && back.filesHidden === true, JSON.stringify(back));
 
 // 5. Settings entry renders the same switch.
+// Dismiss any onboarding dialog first: while it is open, the Settings shortcut
+// never reaches the app and the only nav rows belong to the sidebar.
+if (await evaluate(`document.querySelectorAll('[role="dialog"]').length > 0`)) {
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 }, session);
+  await settle(700);
+}
 const shortcut = { key: ',', code: 'Comma', windowsVirtualKeyCode: 188, nativeVirtualKeyCode: 188, modifiers: 3 };
 await send('Input.dispatchKeyEvent', { type: 'keyDown', ...shortcut }, session);
 await send('Input.dispatchKeyEvent', { type: 'keyUp', ...shortcut }, session);
 await settle(2000);
 const settings = JSON.parse(await evaluate(`(() => {
-  const cell = [...document.querySelectorAll('[class*="navCell"]')].find((c) => /^(归档管理|Archived sessions)$/.test(c.textContent.replace(/\\u200b/g, '').trim()));
+  const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+  const dialog = dialogs.find((d) => d.querySelector('[class*="navCell"]')) || null;
+  const cell = dialog && [...dialog.querySelectorAll('[class*="navCell"]')].find((c) => /^(归档管理|Archived sessions)$/.test(c.textContent.replace(/\\u200b/g, '').trim()));
   if (cell) cell.click();
-  return JSON.stringify({ found: cell !== null, text: cell ? cell.textContent.trim() : null });
+  return JSON.stringify({ dialog: dialog !== null, found: cell !== null, text: cell ? cell.textContent.trim() : null });
 })()`));
-check('the Settings nav row for the plugin exists', settings.found === true, JSON.stringify(settings));
+check('the Settings nav row for the plugin exists', settings.dialog === true && settings.found === true, JSON.stringify(settings));
 await settle(900);
 const settingsTabs = JSON.parse(await evaluate(`(() => {
-  const tabs = [...document.querySelectorAll('.asdel-tabs .asdel-tab')].map((b) => b.textContent.trim());
-  return JSON.stringify({ tabs, page: document.querySelectorAll('.asdel-tabs').length });
+  const dialog = [...document.querySelectorAll('[role="dialog"]')].find((d) => d.querySelector('.asdel-tabs')) || null;
+  const tabs = dialog ? [...dialog.querySelectorAll('.asdel-tab')].map((b) => b.textContent.trim()) : [];
+  return JSON.stringify({ tabs, inDialog: dialog !== null, instances: document.querySelectorAll('.asdel-tabs').length });
 })()`));
-check('Settings shows the same shared two-tab switch', settingsTabs.tabs.length === 2 && settingsTabs.tabs[0] === STRINGS.tabSessions && settingsTabs.tabs[1] === STRINGS.tabFiles, JSON.stringify(settingsTabs));
+check('Settings shows the same shared two-tab switch', settingsTabs.inDialog === true && settingsTabs.tabs.length === 2 && settingsTabs.tabs[0] === STRINGS.tabSessions && settingsTabs.tabs[1] === STRINGS.tabFiles, JSON.stringify(settingsTabs));
 
 check('no page exception was thrown', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
 
