@@ -16,13 +16,13 @@
  * It writes fixtures into dshHome and clears that home's attachment staging
  * files, so only run it against a throwaway home.
  */
-import { spawn } from 'node:child_process';
 import {
-  mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, statSync, utimesSync, existsSync,
+  mkdirSync, rmSync, writeFileSync, readdirSync, statSync, utimesSync, existsSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
+import { openBrowserPage } from './lib/browser-check.mjs';
 
 const url = process.argv[2];
 const chromePath = process.argv[3];
@@ -36,8 +36,6 @@ const stagingDir = join(dshHome, 'attachments', 'v1', 'tmp');
 const STAGING_PREFIX = 'asdel-page-';
 const fixtureIds = Array.from({ length: FIXTURE_COUNT }, (_, index) =>
   'session-91000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'));
-const port = 9367;
-const profile = mkdtempSync(join(tmpdir(), 'asdel-pagination-'));
 const S = {
   zh: {
     scan: '扫描',
@@ -47,6 +45,8 @@ const S = {
     foundSuffix: ' 项',
     details: (n) => '查看明细（' + n + '）',
     showMore: (n) => '显示更多（剩余 ' + n + ' 条）',
+    matches: (n) => '匹配 ' + n + ' 条',
+    clearSearch: '清除搜索',
     timeOld: '3天',
   },
   en: {
@@ -57,6 +57,8 @@ const S = {
     foundSuffix: ' item(s)',
     details: (n) => 'Show details (' + n + ')',
     showMore: (n) => 'Show more (' + n + ' remaining)',
+    matches: (n) => n + ' match(es)',
+    clearSearch: 'Clear search',
     timeOld: '3d',
   },
 }[lang];
@@ -129,85 +131,31 @@ function removeStagingFixtures() {
   }
 }
 
-let chrome;
-let ws;
+let browser;
 try {
   const preExistingOldStaging = countPreExistingOldStaging();
   const expectedStagingTotal = preExistingOldStaging + FIXTURE_COUNT;
   plantOrphans();
   plantStaging();
 
-  chrome = spawn(chromePath, [
-    '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run', '--hide-scrollbars',
-    `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
-  ], { stdio: 'ignore' });
-
-  const waitForDevtools = async (ms) => {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/json/version`);
-        if (response.ok) return await response.json();
-      } catch { /* retry */ }
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
-    throw new Error('devtools timeout');
-  };
-  const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const version = await waitForDevtools(20000);
-  ws = await new Promise((resolve, reject) => {
-    const socket = new WebSocket(version.webSocketDebuggerUrl);
-    socket.addEventListener('open', () => resolve(socket), { once: true });
-    socket.addEventListener('error', () => reject(new Error('websocket error')), { once: true });
-  });
-  let nextId = 1;
-  const pending = new Map();
-  ws.addEventListener('message', (event) => {
-    const message = JSON.parse(event.data);
-    if (message.id !== undefined && pending.has(message.id)) {
-      pending.get(message.id)(message.result);
-      pending.delete(message.id);
-    }
-  });
-  const send = (method, params, sessionId) => {
-    const id = nextId++;
-    const payload = { id, method, params: params === undefined ? {} : params };
-    if (sessionId !== undefined) payload.sessionId = sessionId;
-    ws.send(JSON.stringify(payload));
-    return new Promise((resolve) => pending.set(id, resolve));
-  };
-  const target = await send('Target.createTarget', { url: 'about:blank' });
-  const attached = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
-  const session = attached.sessionId;
-  await send('Runtime.enable', {}, session);
-  await send('Page.enable', {}, session);
-  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, session);
-  await send('Page.navigate', { url }, session);
-  await settle(12000);
-  const evaluate = async (expression) => {
-    const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, session);
-    if (reply && reply.exceptionDetails) {
-      throw new Error(String(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text));
-    }
-    return reply && reply.result ? reply.result.value : undefined;
-  };
-  const waitFor = async (expression, ms, label) => {
-    const end = Date.now() + ms;
-    for (;;) {
-      const value = await evaluate(expression);
-      if (value) return value;
-      if (Date.now() >= end) throw new Error('timed out waiting for ' + label);
-      await settle(250);
-    }
-  };
+  browser = await openBrowserPage({ chromePath, url, port: 9367, profilePrefix: 'asdel-pagination-' });
+  const { send, evaluate, waitFor, settle, session } = browser;
   const sectionState = async () => JSON.parse(await evaluate(`(() => {
     const page = document.querySelector('.asdel-page');
     const rows = page ? [...page.querySelectorAll('.asdel-section .asdel-row')] : [];
     const more = page ? page.querySelector('.asdel-section .asdel-more button') : null;
+    const count = page ? page.querySelector('.asdel-search-count') : null;
+    const clear = page ? page.querySelector('.asdel-search-clear') : null;
+    const input = page ? page.querySelector('.asdel-search input') : null;
+    const active = document.activeElement;
     return JSON.stringify({
       rows: rows.length,
       more: more ? more.textContent.trim() : null,
       titles: rows.map((row) => (row.querySelector('.asdel-title') || {}).textContent || ''),
+      count: count ? count.textContent.trim() : null,
+      clear: clear !== null,
+      query: input ? input.value : null,
+      focusIsSearch: active !== null && active === input,
     });
   })()`));
   const cleanupState = async () => JSON.parse(await evaluate(`(() => {
@@ -281,16 +229,19 @@ try {
   })()`, 5000, 'filtered orphan row');
   const filtered = await sectionState();
   check(
-    'search finds a row beyond the first page',
-    filtered.rows === 1 && filtered.titles[0] === lastId && filtered.more === null,
-    JSON.stringify({ rows: filtered.rows, title: filtered.titles[0] }),
+    'search finds a row beyond the first page and shows its match count',
+    filtered.rows === 1 && filtered.titles[0] === lastId && filtered.more === null
+      && filtered.count === S.matches(1) && filtered.clear === true,
+    JSON.stringify({
+      rows: filtered.rows, title: filtered.titles[0], count: filtered.count,
+      clear: filtered.clear, expectedCount: S.matches(1),
+    }),
   );
-  await evaluate(`(() => {
-    const input = document.querySelector('.asdel-page .asdel-search input');
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(input, '');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  })()`);
+  check(
+    'the clear search control has its own accessible name',
+    (await evaluate(`(() => { const b = document.querySelector('.asdel-page .asdel-search-clear'); return b ? b.getAttribute('aria-label') : null; })()`)) === S.clearSearch,
+  );
+  await evaluate(`document.querySelector('.asdel-page .asdel-search-clear').click()`);
   await waitFor(`(() => {
     const page = document.querySelector('.asdel-page');
     return page.querySelectorAll('.asdel-section .asdel-row').length === ${PAGE_SIZE}
@@ -298,9 +249,11 @@ try {
   })()`, 5000, 'pagination reset after clearing search');
   const afterClear = await sectionState();
   check(
-    'clearing the search resets pagination to the first page',
-    afterClear.rows === PAGE_SIZE && afterClear.more === S.showMore(FIXTURE_COUNT - PAGE_SIZE),
-    JSON.stringify({ rows: afterClear.rows, more: afterClear.more }),
+    'clearing the search resets pagination to the first page and refocuses the input',
+    afterClear.rows === PAGE_SIZE && afterClear.more === S.showMore(FIXTURE_COUNT - PAGE_SIZE)
+      && afterClear.query === '' && afterClear.count === null && afterClear.clear === false
+      && afterClear.focusIsSearch === true,
+    JSON.stringify({ rows: afterClear.rows, more: afterClear.more, query: afterClear.query, count: afterClear.count, clear: afterClear.clear, focusIsSearch: afterClear.focusIsSearch }),
   );
 
   // File cleanup: the staging detail list is paginated per category and shows
@@ -363,9 +316,7 @@ try {
 
   console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));
 } finally {
-  try { if (ws) ws.close(); } catch { /* best effort */ }
-  try { if (chrome) chrome.kill(); } catch { /* best effort */ }
-  try { rmSync(profile, { recursive: true, force: true }); } catch { /* best effort */ }
+  try { if (browser) browser.close(); } catch { /* best effort */ }
   removeOrphanFixtures();
   removeStagingFixtures();
 }

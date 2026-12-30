@@ -5,8 +5,9 @@
  * 2. Extract the ZH and EN dictionaries from lib/client.js and verify:
  *    - identical key sets and order,
  *    - identical `{placeholder}` sets per key,
- *    - every literal `t('key')` reference and every dynamic CLEANUP_DEFS
- *      title/hint key exists in both dictionaries,
+ *    - every literal `t('key')` reference, every dynamic CLEANUP_DEFS
+ *      title/hint key, and every ERROR_MESSAGE_KEYS code->key target exists in
+ *      both dictionaries,
  *    - no dictionary key is unused.
  */
 import { readFileSync } from 'node:fs';
@@ -81,6 +82,18 @@ while ((match = defKeys.exec(source)) !== null) {
   defCount += 1;
 }
 check('all four card definitions contribute dynamic title/hint keys', defCount === 4, String(defCount));
+// Host failures are localized through ERROR_MESSAGE_KEYS rather than literal
+// t() calls; its err* values are dynamic dictionary keys too.
+const errorMap = /const ERROR_MESSAGE_KEYS = \{([\s\S]*?)\n    \};/.exec(source);
+let errorMapKeys = 0;
+if (errorMap !== null) {
+  const errorKeyUse = /'(err[A-Za-z]+)'/g;
+  while ((match = errorKeyUse.exec(errorMap[1])) !== null) {
+    used.add(match[1]);
+    errorMapKeys += 1;
+  }
+}
+check('the host error-code map contributes dynamic localization keys', errorMapKeys >= 20, String(errorMapKeys));
 const missing = [...used].filter((key) => !(key in zh) || !(key in en)).sort();
 check('every t() key exists in both dictionaries', missing.length === 0, JSON.stringify(missing));
 const unused = zhKeys.filter((key) => !used.has(key)).sort();

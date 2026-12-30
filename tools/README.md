@@ -2,7 +2,7 @@
 
 Small, dependency-free scripts used while developing this plugin. They are kept
 out of the published package (`package.json` `files` publishes only runtime
-files — `lib/`, locale JSON, icon, patch, README and TODO — so `tools/` never
+files — `lib/`, locale JSON, icon, patch, README, CHANGELOG, docs and TODO — so `tools/` never
 ships to users).
 
 Each script takes its inputs as arguments and prints a verdict; none of them
@@ -64,6 +64,9 @@ multi-category scan calls `sessionPersistence.list()` once, that batch scan and
 delete carry a monotonically increasing revision, and that session deletion also
 advances it. It asserts that no PowerShell transport has crept
 back into the module.
+Recent additions cover structured host failure codes (including filesystem
+codes), bounded reference caches (LRU touch/eviction/prune) and cancellable
+read-only scans (with `cleanupDelete` still completing).
 
 ```bash
 node tools/host-core-check.mjs
@@ -88,6 +91,28 @@ including the subagent cascade. It also asserts that the plugin no longer inject
 ```bash
 node tools/route-check.mjs
 ```
+
+## `release-check.mjs` — network, read-only
+
+Resolves a tag, commit or `HEAD`, downloads the matching GitHub codeload
+tarball twice, proves the two downloads are byte-identical and prints the
+base64 SHA-512 integrity used in `pnpm-lock.yaml`. A `vX.Y.Z` argument must
+match `package.json` and point at that commit; `--expected <integrity>` turns
+the comparison into a failure. It needs no GitHub token and modifies nothing.
+
+```bash
+node tools/release-check.mjs v0.8.5 --expected "sha512-..."
+```
+
+## `lib/browser-check.mjs` — shared real-browser helper
+
+The real-browser checks share this module instead of each carrying its own
+Chrome/CDP bootstrap. `openBrowserPage({ chromePath, url, port, profilePrefix,
+width, height, settleMs })` launches headless Chrome with a throwaway profile,
+attaches to one page and returns `{ send, evaluate, waitFor, settle, session,
+errors, close }`. `close()` is synchronous so it also works from process-exit
+handlers. `cleanup-check`, `scroll-focus-check`, `pagination-check` and
+`subagent-check` use it.
 
 ## `cleanup-check.mjs` — real browser, throwaway Harness only
 

@@ -28,11 +28,11 @@
  * Usage:
  *   node tools/subagent-check.mjs <url> <chrome.exe> [dshHome]
  */
-import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
+import { openBrowserPage } from './lib/browser-check.mjs';
 
 const url = process.argv[2];
 const chromePath = process.argv[3];
@@ -98,9 +98,6 @@ function check(label, ok, detail) {
   console.log('  FAIL ' + label + (detail === undefined ? '' : ' — ' + detail));
 }
 
-const port = 9391;
-const profile = mkdtempSync(join(tmpdir(), 'asdel-subagent-'));
-
 const HELPERS = `
 window.__asdel = {
   list() {
@@ -151,60 +148,12 @@ window.__asdel = {
 'ok';
 `;
 
-let chrome;
+let browser;
 try {
   plantAll();
 
-  chrome = spawn(chromePath, [
-    '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run', '--hide-scrollbars',
-    `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
-  ], { stdio: 'ignore' });
-
-  async function waitForDevtools(ms) {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-      try { const r = await fetch(`http://127.0.0.1:${port}/json/version`); if (r.ok) return await r.json(); } catch { /* retry */ }
-      await new Promise((r) => setTimeout(r, 300));
-    }
-    throw new Error('devtools never became ready');
-  }
-
-  const version = await waitForDevtools(20000);
-  const ws = await new Promise((resolve, reject) => {
-    const s = new WebSocket(version.webSocketDebuggerUrl);
-    s.addEventListener('open', () => resolve(s), { once: true });
-    s.addEventListener('error', () => reject(new Error('ws error')), { once: true });
-  });
-  let nextId = 1;
-  const pending = new Map();
-  ws.addEventListener('message', (e) => {
-    const m = JSON.parse(e.data);
-    if (m.id !== undefined && pending.has(m.id)) { pending.get(m.id)(m.result); pending.delete(m.id); }
-  });
-  const send = (method, params, sessionId) => {
-    const id = nextId++;
-    const p = { id, method, params: params ?? {} };
-    if (sessionId !== undefined) p.sessionId = sessionId;
-    ws.send(JSON.stringify(p));
-    return new Promise((r) => pending.set(id, r));
-  };
-
-  const created = await send('Target.createTarget', { url: 'about:blank' });
-  const attached = await send('Target.attachToTarget', { targetId: created.targetId, flatten: true });
-  const session = attached.sessionId;
-  await send('Runtime.enable', {}, session);
-  await send('Page.enable', {}, session);
-  await send('Page.navigate', { url }, session);
-  await new Promise((r) => setTimeout(r, 14000));
-
-  async function evaluate(expression) {
-    const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, session);
-    if (reply && reply.exceptionDetails) {
-      throw new Error('page threw: ' + String(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text));
-    }
-    return reply && reply.result ? reply.result.value : undefined;
-  }
-  const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+  browser = await openBrowserPage({ chromePath, url, port: 9391, profilePrefix: 'asdel-subagent-', settleMs: 14000 });
+  const { send, evaluate, settle, session } = browser;
   const extract = (expr) => evaluate(expr).then(JSON.parse);
 
   console.log('subagent lineage check\n');
@@ -453,10 +402,8 @@ try {
   check('Scan all clears stale previews after the session delete', rescanAllClicked === 'clicked' && rescanAllFresh, JSON.stringify({ rescanAllClicked, rescanAllFresh }));
 
   console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));
-  ws.close();
 } finally {
-  if (chrome) chrome.kill();
-  try { rmSync(profile, { recursive: true, force: true }); } catch { /* best effort */ }
+  try { if (browser) browser.close(); } catch { /* best effort */ }
   if (fixturesPlanted) rmSync(projectDir, { recursive: true, force: true });
   const leftovers = existsSync(projectDir);
   if (leftovers) console.log('WARNING: fixture directory still exists: ' + projectDir);

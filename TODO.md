@@ -1,24 +1,21 @@
 # TODO
 
-## 0.8.5 候选（0.8.4 已确认暂缓）
+## 后续候选（0.8.6 及以后）
 
 - **GitHub Actions CI**：工作流已备好（Node 24，ubuntu + windows），但 0.8.4 的发布 token 缺少
   `workflow` 权限；执行 `gh auth refresh -h github.com -s workflow` 后提交
   `.github/workflows/check.yml`。
-- **失败原因结构化与本地化**：宿主为可预期的拒绝返回稳定错误码，客户端映射为
-  中英文原因，未知错误保留原始文本。
-- **取消与超时**：只读的 `orphans`、`cleanupScan` 接入 `AbortSignal`；`cleanupDelete`
-  必须完整执行或明确报告部分失败，不中途取消。
-- **引用缓存容量上限**：`attachmentLogCache` 与 `spillReferenceCache` 目前无条目/字节
-  上限；按上限与近似 LRU 控制常驻内存，并覆盖提前返回路径。
 - **live 会话事件图**：增量扫描或基于可靠 revision 的缓存；被引用 spill 文件也可复用
   worker 池并行读取。
 - **客户端大列表**：隐藏标签页避免重渲染、行级 memo、收窄 session store 订阅（先观察
-  0.8.4 分页后的实际收益再决定）。
-- **结构整理**：两个 section 共享提示计时逻辑、`humanSize` 去重、host-core 分模块、
-  浏览器测试 helper 抽取、发布校验/integrity 脚本、README 拆分。
-- **交互细节**：提示关闭后的焦点回填（不引起滚动）、成功提示时长自适应、搜索清除按钮/
-  匹配计数/快捷键、窄屏断点、清理明细的单项操作。
+  0.8.4/0.8.5 分页与取消上线后的真实大列表表现再决定）。
+- **host-core 分模块**：将 ~3000 行的 host-core 拆为会话/清理/文件安全模块（0.8.5 已拆出共享
+  提示 Hook、测试 helper 与发布脚本，未动 Host 分模块）。
+- **其余浏览器诊断脚本**：`orphan-path-check`、`boot-check`、`nav-check`、`nav-dup-check`、
+  `sidebar-check`、`metadata-check`、`browser-diag` 仍各自保留 CDP 启动代码，可迁移到
+  `tools/lib/browser-check.mjs`。
+- **交互细节**：提示关闭后的焦点回填（不引起滚动）、成功提示时长自适应、搜索快捷键、
+  窄屏断点、清理明细的单项操作。
 
 ## 后续评估：清理请求图片派生缓存
 

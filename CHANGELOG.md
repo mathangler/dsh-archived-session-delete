@@ -3,6 +3,40 @@
 All notable changes to this project are documented here. Versions are tagged in
 Git; the README covers current behavior in detail.
 
+## 0.8.5
+
+### Behavior and UX
+
+- Host failures now carry a stable `code` alongside the raw message. The client
+  maps known codes to English or Chinese reasons and keeps unknown failures
+  verbatim; this covers unsupported persistence backends, unreadable session
+  logs or live state, unsafe referenced spill entries, unknown lineage, running
+  sessions and common filesystem codes (permission, busy, missing, not empty,
+  too many open files, disk full, read-only).
+- Read-only scans (`orphans`, `cleanupScan`) accept an `AbortSignal` and stop
+  when the page is left or the view unmounts, including terminating worker
+  threads and file streams. There is no automatic timeout, and session/file
+  deletion remains non-cancellable.
+- The session search box shows a match count and a clear button while it has
+  text; clearing resets pagination and refocuses the input.
+- The in-process reference caches are bounded LRU caches (512 files / 100,000
+  digests each), and a scan that finds no surviving spill references clears its
+  spill cache immediately instead of waiting for a later scan.
+
+### Engineering
+
+- Shared `useNotice` hook replaces the duplicated notice state and pausable
+  timers in both views.
+- Removed the unused host-side `humanSize` duplicate; the client owns the only
+  implementation.
+- Real-browser checks share `tools/lib/browser-check.mjs` for Chrome/CDP setup,
+  page evaluation and cleanup.
+- New `tools/release-check.mjs` downloads a release tarball twice, verifies
+  determinism and prints/validates the pnpm integrity string.
+- README split: usage stays in `README.md` / `README.zh.md`; platform history and
+  implementation notes moved to `docs/architecture.md` /
+  `docs/architecture.zh.md`.
+
 ## 0.8.4
 
 ### Behavior and UI

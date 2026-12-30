@@ -13,9 +13,7 @@
  * Only run this against a throwaway DSH home and a host whose TEMP/TMP points at
  * spillRoot: it writes fixtures and permanently deletes the candidates it found.
  */
-import { spawn } from 'node:child_process';
 import {
-  mkdtempSync,
   mkdirSync,
   writeFileSync,
   rmSync,
@@ -27,6 +25,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { openBrowserPage } from './lib/browser-check.mjs';
 
 const url = process.argv[2];
 const chromePath = process.argv[3];
@@ -54,6 +53,7 @@ const STRINGS = {
     closeLabel: '关闭提示',
     scanAll: '扫描全部',
     selectAll: '清理全部可清理项',
+    errSessionDirInvalid: '存在无法识别的会话目录名',
   },
   en: {
     tabSessions: 'Sessions',
@@ -74,25 +74,16 @@ const STRINGS = {
     closeLabel: 'Dismiss notice',
     scanAll: 'Scan all',
     selectAll: 'Clean all eligible',
+    errSessionDirInvalid: 'a session directory name could not be decoded',
   },
 }[lang];
-const port = 9362;
-const profile = mkdtempSync(join(tmpdir(), 'asdel-cleanup-ui-'));
-
-const chrome = spawn(chromePath, [
-  '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run', '--hide-scrollbars',
-  `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
-], { stdio: 'ignore' });
-
-let activeWs = null;
 const fixturePaths = [];
 let resourcesCleaned = false;
+let browser = null;
 function cleanupResources() {
   if (resourcesCleaned) return;
   resourcesCleaned = true;
-  try { if (activeWs !== null) activeWs.close(); } catch {}
-  try { chrome.kill(); } catch {}
-  try { rmSync(profile, { recursive: true, force: true }); } catch {}
+  try { if (browser !== null) browser.close(); } catch {}
   for (const path of fixturePaths) {
     try { rmSync(path, { recursive: true, force: true }); } catch {}
   }
@@ -108,66 +99,8 @@ function check(label, ok, detail) {
   console.log('  FAIL ' + label + (detail === undefined ? '' : ' — ' + detail));
 }
 
-async function waitForDevtools(ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    try { const r = await fetch(`http://127.0.0.1:${port}/json/version`); if (r.ok) return await r.json(); } catch { /* retry */ }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  throw new Error('devtools never ready');
-}
-
-const version = await waitForDevtools(20000);
-const ws = await new Promise((resolve, reject) => {
-  const s = new WebSocket(version.webSocketDebuggerUrl);
-  s.addEventListener('open', () => resolve(s), { once: true });
-  s.addEventListener('error', () => reject(new Error('ws error')), { once: true });
-});
-activeWs = ws;
-let nextId = 1;
-const pending = new Map();
-const errors = [];
-function send(method, params, sessionId) {
-  const id = nextId++;
-  const payload = { id, method, params: params === undefined ? {} : params };
-  if (sessionId !== undefined) payload.sessionId = sessionId;
-  ws.send(JSON.stringify(payload));
-  return new Promise((resolve) => pending.set(id, resolve));
-}
-ws.addEventListener('message', (event) => {
-  const msg = JSON.parse(event.data);
-  if (msg.id !== undefined && pending.has(msg.id)) { pending.get(msg.id)(msg.result); pending.delete(msg.id); return; }
-  if (msg.method === 'Runtime.exceptionThrown') {
-    errors.push(String(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text));
-  }
-});
-
-const target = await send('Target.createTarget', { url: 'about:blank' });
-const attached = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
-const session = attached.sessionId;
-await send('Runtime.enable', {}, session);
-await send('Page.enable', {}, session);
-await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, session);
-await send('Page.navigate', { url }, session);
-await new Promise((r) => setTimeout(r, 12000));
-
-async function evaluate(expression) {
-  const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, session);
-  if (reply && reply.exceptionDetails) {
-    throw new Error('page threw: ' + String(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text));
-  }
-  return reply && reply.result ? reply.result.value : undefined;
-}
-const settle = (ms) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(expression, ms, label) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const value = await evaluate(expression);
-    if (value) return value;
-    if (Date.now() >= end) throw new Error('timed out waiting for ' + label);
-    await settle(250);
-  }
-}
+browser = await openBrowserPage({ chromePath, url, port: 9362, profilePrefix: 'asdel-cleanup-ui-' });
+const { send, evaluate, waitFor, settle, session, errors } = browser;
 
 // --- fixtures -------------------------------------------------------------
 const OLD = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
@@ -214,8 +147,7 @@ try {
   writeAt(pcOld, '{}', true);
 } catch (error) {
   console.log('could not plant fixtures: ' + error.message);
-  chrome.kill();
-  try { rmSync(profile, { recursive: true, force: true }); } catch {}
+  cleanupResources();
   process.exit(1);
 }
 
@@ -646,6 +578,34 @@ const back = JSON.parse(await evaluate(`(() => {
   });
 })()`));
 check('switching back restores the untouched Sessions view and hides file cleanup', back.section === true && back.search === true && back.sessionsHidden === false && back.filesHidden === true, JSON.stringify(back));
+
+// 4b. A known host refusal is shown as a localized reason, not raw English.
+await evaluate(`[...document.querySelectorAll('.asdel-page .asdel-tab')][1].click()`);
+await settle(400);
+const badSessionDir = join(dshHome, 'sessions', '_no-cwd', 'bad~ZZZZ');
+mkdirSync(badSessionDir, { recursive: true });
+fixturePaths.push(badSessionDir);
+await evaluate(`document.querySelector('.asdel-clean-scan-all').click()`);
+await waitFor(`(() => {
+  const card = document.querySelector('.asdel-clean-card[data-clean-category="spill"]');
+  const err = card && card.querySelector('.asdel-clean-blocked');
+  return !!err && err.textContent.includes(${JSON.stringify(STRINGS.errSessionDirInvalid)});
+})()`, 20000, 'localized scan failure');
+const errorCards = JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('.asdel-clean-card')].map((c) => ({
+  cat: c.getAttribute('data-clean-category'),
+  err: c.querySelector('.asdel-clean-blocked') ? c.querySelector('.asdel-clean-blocked').textContent : null,
+})))`));
+const failedCards = errorCards.filter((c) => c.cat === 'spill' || c.cat === 'projcache' || c.cat === 'attachments');
+check(
+  'a known host failure is shown with its localized reason instead of raw English',
+  failedCards.length === 3
+    && failedCards.every((c) => c.err && c.err.includes(STRINGS.errSessionDirInvalid)
+      && !c.err.includes('cannot decode session directory name')),
+  JSON.stringify(errorCards),
+);
+rmSync(badSessionDir, { recursive: true, force: true });
+await evaluate(`[...document.querySelectorAll('.asdel-page .asdel-tab')][0].click()`);
+await settle(400);
 
 // 5. Settings entry renders the same switch.
 // Dismiss any onboarding dialog first: while it is open, the Settings shortcut

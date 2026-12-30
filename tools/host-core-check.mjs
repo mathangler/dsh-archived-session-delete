@@ -34,7 +34,7 @@ import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
-import { createHandlers } from '../lib/host-core.js';
+import { createHandlers, createBoundedCache, CACHE_LIMITS } from '../lib/host-core.js';
 import { scanLogFile, scanLogFiles, shouldUseWorkers, WORKER_MIN_TOTAL_BYTES } from '../lib/log-scan.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -254,6 +254,43 @@ try {
   check('no PowerShell invocation left in host-core.js', !/Get-ChildItem|Remove-Item|ConvertTo-Json|pwsh/i.test(code));
   check('no hardcoded backslash path joiner left', !/'\\\\\\\\'/.test(code) && !/\+ '\\\\\\\\' \+/.test(code));
   check('no shell dependency left in host-core.js', !/ctx\.get\('shell'\)/.test(code));
+
+  // --- bounded reference caches --------------------------------------------
+  console.log('\nbounded reference caches');
+  const bounded = createBoundedCache({ maxEntries: 2, maxHashes: 5 });
+  bounded.set('a', { hashes: ['1', '2'], spillHashes: ['s1'] });
+  bounded.set('b', { hashes: ['3'] });
+  check(
+    'bounded cache honours entry and hash budgets',
+    bounded.size() === 2 && bounded.hashCount() === 4
+      && bounded.get('a') !== undefined && bounded.get('b') !== undefined,
+    JSON.stringify({ size: bounded.size(), hashes: bounded.hashCount() }),
+  );
+  bounded.get('a');
+  bounded.set('c', { hashes: ['4', '5'] });
+  check(
+    'bounded cache evicts the least recently used entry and its hashes',
+    bounded.size() === 2 && bounded.hashCount() === 5
+      && bounded.get('a') !== undefined && bounded.get('b') === undefined && bounded.get('c') !== undefined,
+    JSON.stringify({ size: bounded.size(), hashes: bounded.hashCount() }),
+  );
+  bounded.set('huge', { hashes: ['1', '2', '3', '4', '5', '6'] });
+  check(
+    'an entry larger than the hash budget evicts itself',
+    bounded.size() === 0 && bounded.hashCount() === 0,
+    JSON.stringify({ size: bounded.size(), hashes: bounded.hashCount() }),
+  );
+  const pruned = createBoundedCache(CACHE_LIMITS);
+  pruned.set('keep', { hashes: ['1'] });
+  pruned.set('drop', { hashes: ['2', '3'], spillHashes: ['s'] });
+  pruned.prune(new Set(['keep']));
+  check(
+    'prune releases stale entries and keeps the requested keys',
+    pruned.size() === 1 && pruned.hashCount() === 1
+      && pruned.get('keep') !== undefined && pruned.get('drop') === undefined,
+    JSON.stringify({ size: pruned.size(), hashes: pruned.hashCount() }),
+  );
+  check('cache limits are finite and exported', CACHE_LIMITS.maxEntries > 0 && CACHE_LIMITS.maxHashes > 0);
 
   // --- inspect -------------------------------------------------------------
   console.log('\ninspect');
@@ -514,7 +551,11 @@ try {
     { dshHome: home, emitRemoved: () => {} },
   );
   const runningDelete = await runningHandlers.delete({ sessionId: RUNNING });
-  check('refuses to delete a RUNNING session', runningDelete.ok === false && /running/i.test(String(runningDelete.error)), JSON.stringify(runningDelete));
+  check(
+    'refuses to delete a RUNNING session with a stable code',
+    runningDelete.ok === false && runningDelete.code === 'session-running' && /running/i.test(String(runningDelete.error)),
+    JSON.stringify(runningDelete),
+  );
   check('leaves the running session files and cache intact', existsSync(runningDir) && existsSync(runningCache));
   check('never forgets a RUNNING session', runningStore.detached.length === 0, JSON.stringify(runningStore.detached));
   check('reports nothing deleted', Array.isArray(runningDelete.deleted) && runningDelete.deleted.length === 0, JSON.stringify(runningDelete));
@@ -638,7 +679,11 @@ try {
     // "unknown lineage" must never degrade into "everything is a root".
     const blindHandlers = createHandlers({ get: () => undefined }, { dshHome: svcHome });
     const blind = await blindHandlers.orphans();
-    check('refuses to list when lineage is unknown', blind.ok === false, JSON.stringify(blind));
+    check(
+      'refuses to list when lineage is unknown with a stable code',
+      blind.ok === false && blind.code === 'lineage-unavailable',
+      JSON.stringify(blind),
+    );
     check('explains the refusal', typeof blind.error === 'string' && blind.error.length > 0, JSON.stringify(blind));
   } finally {
     rmSync(svcHome, { recursive: true, force: true });
@@ -1265,7 +1310,8 @@ try {
     check(
       'a storage-domain eviction failure is reported instead of silently counted as success',
       failedEviction.ok === false && failedEviction.failed === 1 && failedEviction.deleted === 0
-        && failedEviction.failures.some((item) => /eviction failed/.test(String(item.error))),
+        && failedEviction.failures.some((item) => /eviction failed/.test(String(item.error))
+          && item.code === 'cache-evict-failed'),
       JSON.stringify(failedEviction),
     );
     const BATCH_ONE = 'session-95000000-0000-4000-8000-000000000011';
@@ -1718,7 +1764,8 @@ try {
     const attachmentScan = await handlers.cleanupScan({ category: 'attachments' });
     check(
       'attachment cleanup fails closed when the persistence backend is not JSONL',
-      attachmentScan.ok === false && /persistence backend|JSONL layout/i.test(String(attachmentScan.error)) && existsSync(attachmentPath),
+      attachmentScan.ok === false && attachmentScan.code === 'unsupported-backend'
+        && /persistence backend|JSONL layout/i.test(String(attachmentScan.error)) && existsSync(attachmentPath),
       JSON.stringify(attachmentScan),
     );
     const projcacheScan = await handlers.cleanupScan({ category: 'projcache' });
@@ -2270,6 +2317,97 @@ try {
     check('cleanup scan revision reflects session deletion', afterSessionDelete.revision===unknownDelete.cleanupRevision, JSON.stringify({afterSessionDelete,unknownDelete}));
   } finally {
     rmSync(memoHome,{recursive:true,force:true});
+  }
+
+  // --- structured failure codes --------------------------------------------
+  console.log('\nstructured failure codes');
+  const codesHome = mkdtempSync(join(tmpdir(), 'asdel-codes-'));
+  try {
+    const stageDir = join(codesHome, 'attachments', 'v1', 'tmp');
+    mkdirSync(stageDir, { recursive: true });
+    const stageFile = join(stageDir, 'locked-upload');
+    writeFileSync(stageFile, 'staged');
+    const oldTime = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    utimesSync(stageFile, oldTime, oldTime);
+    const lockedHandlers = createHandlers(
+      { get: () => undefined },
+      {
+        dshHome: codesHome,
+        rm: async () => { throw Object.assign(new Error('injected lock'), { code: 'EBUSY' }); },
+      },
+    );
+    const lockedDelete = await lockedHandlers.cleanupDelete({ categories: ['staging'] });
+    check(
+      'cleanup failures carry the raw message and a stable filesystem code',
+      lockedDelete.ok === false && lockedDelete.failed === 1 && Array.isArray(lockedDelete.failures)
+        && lockedDelete.failures[0].code === 'EBUSY' && /injected lock/.test(String(lockedDelete.failures[0].error)),
+      JSON.stringify(lockedDelete),
+    );
+  } finally {
+    rmSync(codesHome, { recursive: true, force: true });
+  }
+
+  // --- cancellable read-only scans -----------------------------------------
+  console.log('\ncancellable read-only scans');
+  const cancelHome = mkdtempSync(join(tmpdir(), 'asdel-cancel-'));
+  try {
+    const cancelSession = 'session-97000000-0000-4000-8000-000000000001';
+    const sessionDir = join(cancelHome, 'sessions', '_no-cwd', cancelSession);
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(
+      join(sessionDir, 'session.v4.jsonl'),
+      JSON.stringify({ type: 'session', version: 4, id: cancelSession }) + '\n',
+    );
+    const oldAsset = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const cancelDigest = createHash('sha256').update('cancel-object').digest('hex');
+    const cancelObject = join(cancelHome, 'attachments', 'v1', 'objects', cancelDigest.slice(0, 2), cancelDigest);
+    mkdirSync(join(cancelObject, '..'), { recursive: true });
+    writeFileSync(cancelObject, 'x');
+    utimesSync(cancelObject, oldAsset, oldAsset);
+    const cancelHandler = createHandlers({ get: () => undefined }, { dshHome: cancelHome });
+    const preAborted = AbortSignal.abort();
+    const orphanAborted = await cancelHandler.orphans({}, { signal: preAborted });
+    check(
+      'orphans with an aborted signal reports cancellation',
+      orphanAborted.ok === false && orphanAborted.code === 'cancelled',
+      JSON.stringify(orphanAborted),
+    );
+    const scanAborted = await cancelHandler.cleanupScan({ category: 'attachments' }, { signal: preAborted });
+    check(
+      'cleanupScan with an aborted signal reports cancellation',
+      scanAborted.ok === false && scanAborted.code === 'cancelled',
+      JSON.stringify(scanAborted),
+    );
+    const liveController = new AbortController();
+    const inflight = cancelHandler.cleanupScan({ category: 'attachments' }, { signal: liveController.signal });
+    liveController.abort();
+    const midAborted = await inflight;
+    check(
+      'aborting in flight cancels the read-only cleanup scan',
+      midAborted.ok === false && midAborted.code === 'cancelled',
+      JSON.stringify(midAborted),
+    );
+    const stagingFile = join(cancelHome, 'attachments', 'v1', 'tmp', 'cancel-staged');
+    mkdirSync(join(cancelHome, 'attachments', 'v1', 'tmp'), { recursive: true });
+    writeFileSync(stagingFile, 'staged');
+    utimesSync(stagingFile, oldAsset, oldAsset);
+    const deleteWithAbort = await cancelHandler.cleanupDelete({ categories: ['staging'] }, { signal: preAborted });
+    check(
+      'cleanupDelete ignores an aborted signal and completes',
+      deleteWithAbort.ok === true && deleteWithAbort.deleted === 1 && !existsSync(stagingFile),
+      JSON.stringify(deleteWithAbort),
+    );
+    const cancelLog = join(cancelHome, 'cancel-log.jsonl');
+    writeFileSync(cancelLog, JSON.stringify({ type: 'event' }) + '\n');
+    let logAborted = false;
+    try {
+      await scanLogFiles([{ file: cancelLog, compressed: false, size: 1024 }], { signal: preAborted });
+    } catch (error) {
+      logAborted = error !== null && error !== undefined && error.name === 'AbortError';
+    }
+    check('scanLogFiles rejects with AbortError when pre-aborted', logAborted === true);
+  } finally {
+    rmSync(cancelHome, { recursive: true, force: true });
   }
 } finally {
   rmSync(home, { recursive: true, force: true });

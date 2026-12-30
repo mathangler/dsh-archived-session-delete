@@ -13,11 +13,11 @@
  *
  * It writes fixtures into dshHome, so only run it against a throwaway home.
  */
-import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
+import { openBrowserPage } from './lib/browser-check.mjs';
 
 const url = process.argv[2];
 const chromePath = process.argv[3];
@@ -27,9 +27,6 @@ const projectDir = join(dshHome, 'sessions', PROJECT);
 const FIXTURE_COUNT = 36;
 const fixtureIds = Array.from({ length: FIXTURE_COUNT }, (_, index) =>
   'session-90000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'));
-const port = 9366;
-const profile = mkdtempSync(join(tmpdir(), 'asdel-scroll-focus-'));
-
 let failures = 0;
 function check(label, ok, detail) {
   if (ok) { console.log('  ok   ' + label); return; }
@@ -63,73 +60,11 @@ function removeFixtures() {
   } catch { /* best effort */ }
 }
 
-let chrome;
-let ws;
+let browser;
 try {
   plant();
-  chrome = spawn(chromePath, [
-    '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run', '--hide-scrollbars',
-    `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank',
-  ], { stdio: 'ignore' });
-
-  const waitForDevtools = async (ms) => {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/json/version`);
-        if (response.ok) return await response.json();
-      } catch { /* retry */ }
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    }
-    throw new Error('devtools timeout');
-  };
-  const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const version = await waitForDevtools(20000);
-  ws = await new Promise((resolve, reject) => {
-    const socket = new WebSocket(version.webSocketDebuggerUrl);
-    socket.addEventListener('open', () => resolve(socket), { once: true });
-    socket.addEventListener('error', () => reject(new Error('websocket error')), { once: true });
-  });
-  let nextId = 1;
-  const pending = new Map();
-  ws.addEventListener('message', (event) => {
-    const message = JSON.parse(event.data);
-    if (message.id !== undefined && pending.has(message.id)) {
-      pending.get(message.id)(message.result);
-      pending.delete(message.id);
-    }
-  });
-  const send = (method, params, sessionId) => {
-    const id = nextId++;
-    const payload = { id, method, params: params === undefined ? {} : params };
-    if (sessionId !== undefined) payload.sessionId = sessionId;
-    ws.send(JSON.stringify(payload));
-    return new Promise((resolve) => pending.set(id, resolve));
-  };
-  const target = await send('Target.createTarget', { url: 'about:blank' });
-  const attached = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
-  const session = attached.sessionId;
-  await send('Runtime.enable', {}, session);
-  await send('Page.enable', {}, session);
-  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, session);
-  await send('Page.navigate', { url }, session);
-  await settle(12000);
-  const evaluate = async (expression) => {
-    const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, session);
-    if (reply && reply.exceptionDetails) {
-      throw new Error(String(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text));
-    }
-    return reply && reply.result ? reply.result.value : undefined;
-  };
-  const waitFor = async (expression, ms, label) => {
-    const end = Date.now() + ms;
-    for (;;) {
-      const value = await evaluate(expression);
-      if (value) return value;
-      if (Date.now() >= end) throw new Error('timed out waiting for ' + label);
-      await settle(250);
-    }
-  };
+  browser = await openBrowserPage({ chromePath, url, port: 9366, profilePrefix: 'asdel-scroll-focus-' });
+  const { send, evaluate, waitFor, settle, session } = browser;
   const pageState = async () => JSON.parse(await evaluate(`(() => {
     const page = document.querySelector('.asdel-page');
     const section = [...document.querySelectorAll('.asdel-section')].find((node) => node.offsetParent !== null);
@@ -279,9 +214,7 @@ try {
 
   console.log('\n' + (failures === 0 ? 'all checks passed' : failures + ' check(s) failed'));
 } finally {
-  try { if (ws) ws.close(); } catch { /* best effort */ }
-  try { if (chrome) chrome.kill(); } catch { /* best effort */ }
-  try { rmSync(profile, { recursive: true, force: true }); } catch { /* best effort */ }
+  try { if (browser) browser.close(); } catch { /* best effort */ }
   removeFixtures();
 }
 process.exit(failures === 0 ? 0 : 1);
