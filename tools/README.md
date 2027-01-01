@@ -68,7 +68,11 @@ Recent additions cover structured host failure codes (including filesystem
 codes), bounded reference caches (LRU touch/eviction/prune), cancellable
 read-only scans (with `cleanupDelete` still completing) and stale-writer
 recovery on both native deletion paths (including a foreign lock staying
-refused and a running session never losing its writer).
+refused and a running session never losing its writer). The DSH
+`0.4.1-alpha.2` cases cover a `canDeleteSessions: false` refusal, an
+alpha.2-shaped registry that leaves the `api-session/removed` announcement to
+the native Session Controller, a cleanup-generation bump from
+`workspace/session-deleted`, and the older-runtime announcement path.
 
 ```bash
 node tools/host-core-check.mjs

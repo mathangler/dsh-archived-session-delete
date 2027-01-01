@@ -73,19 +73,25 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   只对原生列表遗漏的会话补读原始 header；因此不可读或损坏的日志仍会被保守扣留，
   绝不会升级为根孤儿。旧运行时继续使用有界并发的原始 header 读取
   （`SCAN_CONCURRENCY`）。父子索引每次血缘读取只构建一次。
-- **删除优先使用 `workspaceRegistry.deleteSession`（DSH 0.4.0-alpha.2+）。** 原生注册表
+- **删除优先使用 `workspaceRegistry.deleteSession`。** 原生注册表
   负责收集完整的 subagent + 侧边对话族谱、派发 `workspace/session-stop` 释放 live 持有者、
-  获取全部成员的写锁、先删后代再删根会话的历史，并清理 header 索引/工作区/归档/pin 状态，
-  最后发出 `workspace/session-deleted`。插件保留运行中拒绝策略；成功返回后只为每个已消失的
-  成员广播一次 `api-session/removed` 并立即返回，不等待投影缓存驱逐、残留清扫或 spill 清理。
-  插件监听 `workspace/session-deleted`，因此其它调用方发起的删除和部分失败中已消失的成员
-  也会更新列表，但监听器只广播移除通知，不触碰缓存或文件。若 live 根
+  （在 DSH `0.4.1-alpha.2` 上还会停止绑定的定时任务）、获取全部成员的写锁、先删后代再删根
+  会话的历史，并清理 header 索引/工作区/归档/pin 状态，最后发出
+  `workspace/session-deleted`。在 alpha.2 上，Schedule 服务会在该事件里清理已删会话的剩余
+  定时任务，投影缓存也会删除它们的记录；旧运行时只有删除前的停止。插件保留运行中拒绝策略，
+  在原生删除成功后立即返回，不等待缓存驱逐、残留清扫或 spill 清理。移除广播取决于运行时：
+  alpha.2 的 Session Controller 会自己为每个已消失成员发出 `api-session/removed`，因此当
+  注册表暴露 alpha.2 的 `canDeleteSessions` 能力位时插件不再重复广播；旧运行时仍由插件广播。
+  插件监听 `workspace/session-deleted`：每次删除（包括从不经过插件 RPC 的原生侧栏菜单）都会
+  递增文件清理代次，在旧运行时上还会广播移除；监听器不触碰缓存或文件。若 live 根
   会话的写句柄阻塞注册表，插件会请出该内存条目并短暂重试；若写句柄在 live 记录消失后仍
   被占用，或 detach 后关闭未完成，则通过 JSONL 后端的 `tracker.writers` 关闭本进程的
   空闲句柄再重试。其他进程持有的写锁在本进程没有句柄记录，保持拒绝；运行中的会话也绝不
-  会被触碰。客户端在 `delete-failed` 的本地化摘要下显示宿主原始错误。遇到
-  `WorkspaceUnknownSessionError` 时保留原有的幂等清理陈旧索引行为。在 alpha.1 或更早、
-  没有 `deleteSession` 的运行时，回退到逐目标的 `SessionPersistence.reserveDeletion`
+  会被触碰。客户端在 `delete-failed` 的本地化摘要下显示宿主原始错误；被 alpha.2 能力位
+  （`canDeleteSessions` / 客户端 `capabilities.sessionDelete` 为 false）拒绝的删除返回
+  `delete-unsupported`，界面同时禁用删除入口。遇到
+  `WorkspaceUnknownSessionError` 时保留原有的幂等清理陈旧索引行为。在没有 `deleteSession`
+  的旧运行时上，回退到逐目标的 `SessionPersistence.reserveDeletion`
   路径（跨进程锁、原生残留处理、同样的 live 写句柄释放与残留 writer 兜底，仍负责缓存
   驱逐与残留清扫）；
   再早的运行时回退到直接文件删除路径。原生 `~deleting-*` 残留目录会被严格清理跳过，
@@ -103,7 +109,8 @@ Windows、macOS、Linux 共用同一段代码。Host 半用 `node:fs` 做文件�
   投影缓存在 `session/disposed` 时会无条件重写检查点，JSONL 持久化提供方也会关闭写入器并做最后一次
   drain。两者都可能把刚删掉的东西重建出来，因此 `reserveDeletion` / 直接文件回退在忘记会话之后
   会重新检查并清扫残留，而不是盲信第一遍。现代原生删除路径不做这一步，可能重新写回的投影缓存
-  与其它残留统一交给文件清理。
+  与其它残留统一交给文件清理；在 alpha.2 上，原生事务也会清理投影缓存记录与定时任务，
+  旧运行时遗留的投影缓存、spill 与附件残留由统一文件清理处理。
 - **本插件读取的磁盘布局是 JSONL 那种。** 会话目录和日志头仍是血缘回退来源，也是原始日志
   扫描的保守盘点依据。使用非 JSONL 持久化后端的 profile 仍可加载并使用归档列表，但
   `capabilities().delete` 为 false 时会明确拒绝删除会话；附件与溢写清理也会拒绝，

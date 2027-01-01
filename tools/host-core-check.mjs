@@ -2622,6 +2622,95 @@ try {
   } finally {
     rmSync(cancelHome, { recursive: true, force: true });
   }
+
+  // --- 0.4.1-alpha.2 deletion capability and native announcements -----------
+  console.log('\n0.4.1-alpha.2 delete capability and announcements');
+  const capabilityHome = mkdtempSync(join(tmpdir(), 'asdel-capability-'));
+  try {
+    const CAP_SESSION = 'session-9a000000-0000-4000-8000-000000000001';
+    const capDir = nativePlant(capabilityHome, CAP_SESSION);
+    const capAnnounced = [];
+    const capRegistry = {
+      ...fakeRegistry([CAP_SESSION], [{ title: 'cap', sessionIds: [CAP_SESSION] }]),
+      canDeleteSessions: false,
+    };
+    const capHandlers = createHandlers(
+      { get: (name) => (name === 'workspaceRegistry' ? capRegistry : undefined) },
+      { dshHome: capabilityHome, emitRemoved: (id) => capAnnounced.push(id) },
+    );
+    const capDelete = await capHandlers.delete({ sessionId: CAP_SESSION });
+    check(
+      'canDeleteSessions=false refuses deletion with a stable code before touching files',
+      capDelete.ok === false && capDelete.code === 'delete-unsupported'
+        && existsSync(capDir) && capAnnounced.length === 0
+        && capRegistry.archivedSessionIds.includes(CAP_SESSION),
+      JSON.stringify({ capDelete, capAnnounced }),
+    );
+
+    // alpha.2-shaped registry: boolean capability + native Session Controller
+    // broadcast. The plugin must leave the announcement to the platform.
+    const WS_ALPHA2 = 'session-9a000000-0000-4000-8000-000000000002';
+    const wsAlpha2Dir = nativePlant(capabilityHome, WS_ALPHA2);
+    const alpha2Announced = [];
+    const alpha2Calls = [];
+    const alpha2Registry = {
+      archivedSessionIds: [WS_ALPHA2],
+      pinnedSessionIds: [],
+      canDeleteSessions: true,
+      list() { return []; },
+      resolveBySession() { return undefined; },
+      async deleteSession(id) {
+        alpha2Calls.push(id);
+        rmSync(wsAlpha2Dir, { recursive: true, force: true });
+        alpha2Registry.archivedSessionIds = [];
+        return [id];
+      },
+      async unarchiveSession() {},
+      async unpinSession() {},
+    };
+    const alpha2Handlers = createHandlers(
+      { get: (name) => (name === 'workspaceRegistry' ? alpha2Registry : undefined) },
+      { dshHome: capabilityHome, emitRemoved: (id) => alpha2Announced.push(id) },
+    );
+    const alpha2Delete = await alpha2Handlers.delete({ sessionId: WS_ALPHA2 });
+    check(
+      'alpha.2-shaped registry deletes through deleteSession without a duplicate api-session/removed announcement',
+      alpha2Delete.ok === true && alpha2Calls.length === 1 && alpha2Announced.length === 0
+        && alpha2Delete.steps.some((s) => String(s).includes('native Session Controller')),
+      JSON.stringify({ alpha2Delete, alpha2Calls, alpha2Announced }),
+    );
+
+    const nativeEventAnnounced = [];
+    const nativeEventHandlers = createHandlers(
+      { get: (name) => (name === 'workspaceRegistry' ? alpha2Registry : undefined) },
+      { dshHome: capabilityHome, emitRemoved: (id) => nativeEventAnnounced.push(id) },
+    );
+    const before = await nativeEventHandlers.cleanupScan({ category: 'staging' });
+    const nativeEvent = await nativeEventHandlers.workspaceSessionsDeleted({ sessionIds: ['session-gone'] });
+    const after = await nativeEventHandlers.cleanupScan({ category: 'staging' });
+    check(
+      'workspace/session-deleted on alpha.2 bumps the cleanup revision and leaves the announcement to the native controller',
+      nativeEvent.ok === true && nativeEventAnnounced.length === 0
+        && typeof before.revision === 'number' && typeof after.revision === 'number'
+        && after.revision > before.revision
+        && nativeEvent.cleanupRevision === after.revision,
+      JSON.stringify({ before, nativeEvent, after, nativeEventAnnounced }),
+    );
+
+    const oldEventAnnounced = [];
+    const oldEventHandlers = createHandlers(
+      { get: () => undefined },
+      { dshHome: capabilityHome, emitRemoved: (id) => oldEventAnnounced.push(id) },
+    );
+    const oldEvent = await oldEventHandlers.workspaceSessionsDeleted({ sessionIds: ['session-old'] });
+    check(
+      'older runtimes keep the plugin api-session/removed announcement on workspace/session-deleted',
+      oldEvent.ok === true && JSON.stringify(oldEventAnnounced) === JSON.stringify(['session-old']),
+      JSON.stringify({ oldEvent, oldEventAnnounced }),
+    );
+  } finally {
+    rmSync(capabilityHome, { recursive: true, force: true });
+  }
 } finally {
   rmSync(home, { recursive: true, force: true });
 }

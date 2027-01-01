@@ -3,6 +3,46 @@
 All notable changes to this project are documented here. Versions are tagged in
 Git; the README covers current behavior in detail.
 
+## 0.8.7
+
+### Compatibility and behavior
+
+- Verified against DSH `0.4.1-alpha.2` and adapted to its native session
+  deletion: the sidebar session menu now deletes a session together with its
+  subagent sessions, side conversations and bound scheduled tasks, removes its
+  projection-cache records, and announces every gone member through the Session
+  Controller. The plugin still asks `workspaceRegistry.deleteSession` for its
+  own deletes (keeping the live-writer release and stale-writer recovery), and
+  keeps the archived page, orphan scan and file cleanup that native DSH lacks.
+- `workspace/session-deleted` now bumps the cleanup generation, so a deletion
+  started outside this plugin (for example from the native sidebar menu) marks
+  open file-cleanup previews stale instead of leaving their counts looking
+  fresh. The file-cleanup view also notices a session leaving the session list
+  and marks older previews stale without rescanning or acting on them.
+- On `0.4.1-alpha.2`, the plugin no longer broadcasts `api-session/removed`
+  after a native deletion: the platform's Session Controller already does so,
+  and the registry's `canDeleteSessions` capability bit identifies that
+  runtime. Older runtimes keep the plugin's announcement (including the
+  `workspace/session-deleted` listener).
+- A Host that reports `canDeleteSessions: false` (for example SQLite session
+  persistence) is refused with the stable `delete-unsupported` code before any
+  lineage scan or file work; the client reads `capabilities.sessionDelete` and
+  disables the delete actions with a localized explanation. Runtimes without
+  the field keep the previous behavior.
+- The plugin still refuses to delete a running session (or a running
+  descendant) from its own page; use the native sidebar delete when stopping
+  running work is intended.
+
+### Documentation and engineering
+
+- Updated README (English and Chinese), architecture docs, TODO and tool notes:
+  corrected the stale "DSH has no session delete" and "the native delete does
+  not clean projection caches" statements for `0.4.1-alpha.2`, and documented
+  the native sidebar delete, scheduled-task cleanup and capability gating.
+- Host-core coverage for `canDeleteSessions: false`, alpha.2-shaped registries
+  (no duplicate announcement), cleanup-generation bumps from
+  `workspace/session-deleted`, and the older-runtime announcement path.
+
 ## 0.8.6
 
 ### Behavior and robustness

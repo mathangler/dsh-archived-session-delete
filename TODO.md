@@ -1,7 +1,13 @@
 # TODO
 
-## 后续候选（0.8.7 及以后）
+## 后续候选（0.8.8 及以后）
 
+- **声明 `engines.dsh` 与最低支持版本**：0.8.7 仍保留旧运行时回退，未声明
+  `engines.dsh`；等确认旧版用户已迁移后，再评估只支持 `0.4.1-alpha.2+`、声明版本范围并移除
+  `reserveDeletion`/直接文件回退代码。
+- **与原生删除进一步合流**：0.8.7 只收敛了广播、清理代次与删除能力位；归档页仍保留插件的
+  行内确认与 RPC。若后续 DSH 提供可在设置页复用的原生删除确认或归档页契约，再评估替换
+  现有交互。
 - **GitHub Actions CI**：工作流已备好（Node 24，ubuntu + windows），但 0.8.4 的发布 token 缺少
   `workflow` 权限；执行 `gh auth refresh -h github.com -s workflow` 后提交
   `.github/workflows/check.yml`。

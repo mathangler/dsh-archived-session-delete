@@ -9,21 +9,25 @@ through its native registry transaction; a separate **File cleanup** view is the
 safety net for four global leftover classes: unowned spill files, orphan projection-cache
 records, unreferenced attachments and expired attachment staging files.
 
-DSH otherwise has no session delete — archiving only hides a session, and the
-GUI's only "Delete" removes a *workspace registration* while keeping every
-session log.
+DSH `0.4.1-alpha.2` now ships its own permanent session deletion: the sidebar
+session menu (right-click or `···`) deletes a session together with its related
+subagent sessions, side conversations and bound scheduled tasks, and cleans the
+projection cache and archive/pin sets. This plugin keeps the archived-sessions
+page (list, search, pagination and in-row confirmed delete), the orphan-session
+scan and the file cleanup that native DSH still does not provide; on older
+runtimes it supplies deletion the Host lacks.
 
 > **Deletion is permanent.** There is no Recycle Bin, no undo, and no dry-run.
 
 ## Requirements
 
-- DSH `0.4.1-alpha.1` (older runtimes keep their fallbacks)
+- DSH `0.4.1-alpha.2` (older runtimes keep their fallbacks)
 - Node.js `>=20`
 - The `web` profile (this plugin ships a browser half)
 - **Windows, macOS or Linux** — no PowerShell/`pwsh` and no POSIX shell is
   required (see [Platform support](#platform-support))
 
-Verified on DSH `0.4.1-alpha.1`, pnpm `12.30.1`.
+Verified on DSH `0.4.1-alpha.2`, pnpm `12.31.0`.
 
 ## Install
 
@@ -110,27 +114,55 @@ clearing resets pagination and returns focus to the box.
 ### What a delete removes
 
 Deleting a session removes that session **and every subagent or side-conversation
-session beneath it**. Ordinary forks and rewind children stay independent. Per
-session in that family:
+session beneath it**. Ordinary forks and rewind children stay independent. On
+modern runtimes the plugin asks DSH's native `workspaceRegistry.deleteSession` to
+do the work — the same transaction the native sidebar menu uses. Per session in
+that family:
 
 | Target | Location |
 |---|---|
 | Session data directory | `<dshHome>/sessions/<project-dir>/<id>/` |
-| Cache record | `<dshHome>/storages/session_projcache/sessions/<id>.json*`: the modern native delete no longer removes it; file cleanup's orphan projection-cache category handles it. The legacy `reserveDeletion` / direct-filesystem fallbacks still clean it on a best-effort basis |
+| Cache record | `<dshHome>/storages/session_projcache/sessions/<id>.json*`: DSH `0.4.1-alpha.2` removes the record through `workspace/session-deleted`; file cleanup's orphan projection-cache category still covers historical, externally deleted, failed and older-runtime leftovers. Legacy `reserveDeletion` / direct-filesystem fallbacks still clean it on a best-effort basis |
 | Index entries | `global.archivedSessionIds`, `tables.workspaces[*].sessionIds` |
 | Live store entry | the Host's in-memory session store, so a refresh stops listing it |
+
+On DSH `0.4.1-alpha.2` the native transaction also stops the family's running
+work through `workspace/session-stop`, forgets every remaining scheduled task
+bound to a deleted session (`dsh-schedule` listens to
+`workspace/session-deleted`), and removes the projection-cache records. The
+plugin does not clean scheduled tasks or the projection cache on the real-time
+path itself.
 
 The confirmation says how many related sessions will go with it whenever that
 count is above zero, and the success notice repeats the number.
 
-**Real-time deletion waits only for the native delete and announces removal.** On the modern
-path the plugin waits for `workspaceRegistry.deleteSession` to succeed (first releasing a live
-writer that blocks it when necessary), immediately announces `api-session/removed` once for
-every gone member, and returns. It does not synchronously evict the projection cache, enumerate
-or sweep residue directories, or clean spill for that session. The `workspace/session-deleted`
-listener likewise only announces removal and never touches caches or files. The unified file
-cleanup below handles those leftovers; legacy runtime fallbacks retain their existing cache
-and residue cleanup.
+**Native DSH `0.4.1-alpha.2` also has its own Delete** in a session row's context
+menu (right-click or `···`), including archived and ungrouped rows: a modal
+confirmation, the same deletion transaction, and a toast. This page remains the
+place for one archived list with search and pagination, in-row confirmation,
+orphan sessions the native list hides, and file cleanup. A session that is
+**running** (or has a running descendant) is still refused from this page; use
+the native menu if you want DSH to stop running work and then delete.
+
+**Real-time deletion waits only for the native delete.** On the modern path the
+plugin waits for `workspaceRegistry.deleteSession` to succeed (first releasing a
+live writer that blocks it when necessary) and returns. It does not synchronously
+evict the projection cache, enumerate or sweep residue directories, or clean spill
+for that session. On `0.4.1-alpha.2` the platform's Session Controller announces
+`api-session/removed` for each gone member and cleans the projection cache; the
+plugin does not announce a second time there. Older runtimes still get the
+plugin's announcement. The `workspace/session-deleted` listener bumps the
+file-cleanup generation for every deletion (including one started from the native
+menu) so open previews go stale, but it never touches caches or files itself.
+Spill and attachment residue is left to unified file cleanup below; legacy
+runtime fallbacks retain their existing cache and residue cleanup.
+
+**Delete capability is checked when the Host exposes it.** DSH
+`0.4.1-alpha.2` reports `capabilities.sessionDelete`; a backend that cannot delete
+(for example SQLite session persistence) makes the plugin disable its delete
+actions and explain why, and the host-side delete returns the same refusal as
+`delete-unsupported`. Older runtimes have no such field and keep the previous
+behaviour.
 
 **Subagent and side-conversation sessions are never offered separately.** A
 session is a *root* when its `origin` is neither `subagent` nor `side`, or when
@@ -167,7 +199,8 @@ The top switch offers **Sessions / File cleanup** and is shared by the Settings
 section and the sidebar page; Sessions remains the default. Session deletion owns
 the session log and native indexes; file cleanup does not duplicate those steps and
 handles **global legacy, failure, externally deleted and unowned leftovers**, including
-projection-cache records that the modern native delete no longer evicts immediately.
+projection-cache records left by historical, external, failed or older-runtime
+deletions (DSH `0.4.1-alpha.2` removes records of normal deletes itself).
 
 File cleanup keeps four category cards. A toolbar above them offers **Scan all** and
 **Clean all eligible**. Scan all scans the four categories in one request and shares one
@@ -189,6 +222,10 @@ session or finishes a cleanup, older previews in the other views are marked
 **"Preview is stale — scan again"**, their selections are cleared and deletion from stale
 data is disabled. Nothing rescans automatically, so a real-time delete never triggers an
 expensive log scan; press **Scan all** to restore fresh previews.
+The generation also advances when `workspace/session-deleted` reports a deletion this
+plugin did not start (for example from the native sidebar menu), and the file-cleanup
+view notices a session leaving the framework's session list, marking older previews
+stale and clearing selections without rescanning.
 
 The footer gives the danger and cancel actions fixed-width slots. The confirmation or
 working message appears below the buttons only while armed or busy; idle reserves no
@@ -210,7 +247,7 @@ and close buttons share one vertical centerline.
 | Category | Candidate rule | Notes |
 |---|---|---|
 | Orphan spill files | `session-<first 12 hex of sha256(session id)>/` under the **current live `spillStore` root only**, matching no existing session directory or live session and referenced by no surviving session log or readable live state | `dsh-spill-*` roots in the shared OS temp directory carry no home/process ownership marker, so unknown roots are left to DSH's own age sweep instead of risking another DSH home's live spill data; never removes the spill root itself; no age threshold; blocked while any agent is running; refused if any surviving log is unreadable/unparseable or the persistence backend is unsupported; references are re-checked at delete time |
-| Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts in-memory records through `storageDomain` before removing files: batches records in one `deleteMany` when the table supports it (falling back to per-record `delete` on failure/unavailability while preserving per-record failures); deleted-session records are handled here too because the modern native delete only transacts history/indexes; surviving sessions are untouched |
+| Orphan projection cache | `storages/session_projcache/sessions/<id>.json*` whose id has no existing session | Evicts in-memory records through `storageDomain` before removing files: batches records in one `deleteMany` when the table supports it (falling back to per-record `delete` on failure/unavailability while preserving per-record failures); DSH `0.4.1-alpha.2` removes records of normal deletes itself, so this category covers historical, externally deleted, failed and older-runtime leftovers; surviving sessions are untouched |
 | Unreferenced attachments | Objects under the active attachment store root (the live `LocalAttachmentStore.root`, or `attachments/v1/` for older/test contexts), in `objects/`, `file-objects/` or `files/`, referenced by no surviving session log (or readable live session state), by no referenced spill full-result file, and unmodified for more than 24 hours | Blocked while any agent is running; refused with an error if any surviving log is unreadable/unparseable, contains a newline-free line over 32M characters, belongs to a non-JSONL persistence backend this scan cannot read, or if a referenced spill file is unreadable or a referenced spill directory contains a non-regular entry; references and the 24-hour condition are re-checked at delete time |
 | Expired attachment staging files | Leftovers in `attachments/v1/tmp/` unmodified for more than 24 hours | Normally empty because a completed upload cleans its own staging file; not blocked by the running-agent gate and judged only by the 24-hour mtime threshold |
 
@@ -278,11 +315,23 @@ as failed items without blocking other candidates.
   response still carries `live`, so the success notice says when a row will need a
   restart after all.
 
-  **The modern native delete transaction itself is complete** — history, native
-  indexes and the in-memory listing are removed. That session's projection cache
-  and spill residue are no longer handled synchronously; unified file cleanup
-  handles them. Legacy fallbacks still best-effort clean cache, residue and indexes
-  during deletion.
+  **The modern native delete transaction itself is complete** — on DSH
+  `0.4.1-alpha.2` it removes history, native indexes, the projection cache, the
+  in-memory listing and scheduled tasks bound to the session; this plugin's own
+  real-time path does not duplicate those steps. Spill and attachment files are
+  still left to unified file cleanup. Legacy fallbacks still best-effort clean
+  cache, residue and indexes during deletion.
+- **Deleting from this page never forces a running session.** The plugin's delete
+  refuses a running session or descendant with `session-running`; DSH's native
+  sidebar delete dispatches `workspace/session-stop` first. Use this page for
+  archived or idle sessions, and the native menu when you intend to stop running
+  work and then delete.
+- **Delete capability depends on the session backend.** On DSH
+  `0.4.1-alpha.2` a Host whose persistence cannot delete reports
+  `capabilities.sessionDelete: false`; this plugin disables its delete actions and
+  explains why, and the native menu is hidden for the same reason. The default
+  web profile uses JSONL, which supports deletion; a SQLite-backed composition does
+  not.
 - **A stale in-process writer is closed through the backend's own path.** If a
   persistence write handle outlived its live session entry (for example after
   a failed creation or an incomplete detach), the native delete refuses with

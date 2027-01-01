@@ -97,26 +97,35 @@ waits for `connection`.
   never promoted to a root orphan. Older runtimes keep the pooled raw-header
   reader (`SCAN_CONCURRENCY`). The parent→child index is built once per lineage
   read instead of once per `descendantsOf` call.
-- **Deletion prefers `workspaceRegistry.deleteSession` (DSH 0.4.0-alpha.2+).**
+- **Deletion prefers `workspaceRegistry.deleteSession`.**
   The native registry collects the whole subagent + side-conversation family,
-  dispatches `workspace/session-stop` to release live holders, takes every
-  member's write lock, deletes stored history descendants-first, prunes header
-  index/workspace/archive/pin state and emits `workspace/session-deleted`. The
-  plugin keeps its running-session veto; after a successful return it only
-  announces `api-session/removed` once for every gone member and returns
-  immediately, without waiting for projection-cache eviction, residue sweeps or
-  spill cleanup. A listener on `workspace/session-deleted` also updates the list
-  for externally initiated deletes and partial successes, but it only announces
-  removal and never touches caches or files. If a
+  dispatches `workspace/session-stop` to release live holders (on DSH
+  `0.4.1-alpha.2` also stopping bound scheduled tasks), takes every member's write
+  lock, deletes stored history descendants-first, prunes header
+  index/workspace/archive/pin state and emits `workspace/session-deleted`. In
+  alpha.2 the Schedule service forgets the deleted sessions' remaining tasks and the
+  projection cache drops their records on that event; older runtimes only had the
+  pre-delete stop. The plugin keeps its running-session veto and returns as soon as
+  the native delete succeeds, without waiting for cache eviction, residue sweeps or
+  spill cleanup. Announcements follow the runtime: alpha.2's Session Controller
+  emits `api-session/removed` for every gone member itself, so the plugin does not
+  announce again when the registry exposes the alpha.2 `canDeleteSessions`
+  capability bit; older runtimes still get the plugin's announcement. A listener
+  on `workspace/session-deleted` bumps the file-cleanup generation for every
+  deletion (including the native sidebar menu, which never enters this plugin's
+  RPC) and, on older runtimes, announces removal; it never touches caches or
+  files. If a
   live root writer blocks the registry, the plugin detaches the live store entry
   and briefly retries; when the writer outlived its live entry (or a detach did
   not finish closing it), the plugin closes this process's idle handle through
   the JSONL backend's `tracker.writers` and retries. A lock held by another
   process has no in-process entry and stays refused, and a running session is
   never touched. The client shows the raw host error below a `delete-failed`
-  summary. `WorkspaceUnknownSessionError` keeps the old idempotent
-  stale-index cleanup. On alpha.1 or older runtimes without `deleteSession`, the
-  plugin falls back to its per-target `SessionPersistence.reserveDeletion`
+  summary; a delete refused by the alpha.2 capability bit (`canDeleteSessions` /
+  client `capabilities.sessionDelete` false) is returned as `delete-unsupported`
+  with its actions disabled in the UI. `WorkspaceUnknownSessionError` keeps the old idempotent
+  stale-index cleanup. On older runtimes without `deleteSession`, the plugin
+  falls back to its per-target `SessionPersistence.reserveDeletion`
   path (cross-process lock, native residue handling, the same live-writer
   detach and stale-writer release, and cache eviction/residue sweeping),
   and older still without that API keep the direct-filesystem path. Native
@@ -143,8 +152,9 @@ waits for `connection`.
   which drains one final time. Both can recreate exactly what the delete just
   removed, so the `reserveDeletion` and direct-filesystem fallbacks re-check and
   sweep residue instead of trusting the first pass. The modern native delete
-  does not do this in the real-time path; projection cache records and other
-  residue that get rewritten are left to unified file cleanup.
+  does not do this in the real-time path; on alpha.2 the native transaction also
+  removes projection cache records and scheduled tasks, and residue left by older
+  runtimes, spill and attachments is handled by unified file cleanup.
 - **The on-disk layout this plugin reads is the JSONL one.** Session directories
   and their log headers remain the fallback lineage source and the fail-closed
   census for raw log scanning. A profile with a non-JSONL persistence backend can
